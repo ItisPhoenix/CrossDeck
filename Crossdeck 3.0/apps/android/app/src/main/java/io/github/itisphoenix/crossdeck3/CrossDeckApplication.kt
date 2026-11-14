@@ -30,6 +30,9 @@ class CrossDeckApplication : Application() {
     fun networkChanged() = synchronized(lock) { client?.networkChanged() }
     fun networkAvailable() = synchronized(lock) { client?.networkAvailable() }
     fun clipboardSendText(text: String) = synchronized(lock) { client().clipboardSendText(text) }
+    fun clipboardSendHtml(html: String, plainText: String?) = synchronized(lock) { client().clipboardSendHtml(html, plainText) }
+    fun clipboardSendImage(mimeType: String, data: ByteArray, width: Int?, height: Int?) =
+        synchronized(lock) { client().clipboardSendImage(mimeType, data, width?.toUInt(), height?.toUInt()) }
     fun clipboardHistory(query: String, kindStr: String?, pinnedOnly: Boolean, limit: Long): String =
         synchronized(lock) { client().clipboardHistory(query, kindStr, pinnedOnly, limit.toUInt()) }
     fun clipboardGet(id: String): String = synchronized(lock) { client().clipboardGet(id) }

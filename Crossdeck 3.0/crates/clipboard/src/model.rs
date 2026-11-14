@@ -177,6 +177,13 @@ pub fn compute_hash(payload: &ClipboardPayload) -> [u8; 32] {
 pub fn make_preview(payload: &ClipboardPayload) -> (ClipboardKind, String, usize) {
     match payload {
         ClipboardPayload::Text(text) => {
+            if crate::sensitive::SensitiveRules::standard().should_exclude_text(text) {
+                return (
+                    ClipboardKind::Text,
+                    "[Sensitive content excluded]".to_string(),
+                    0,
+                );
+            }
             let trimmed = text.trim();
             let preview = if trimmed.len() > 120 {
                 format!("{}...", &trimmed[..120])
@@ -186,7 +193,15 @@ pub fn make_preview(payload: &ClipboardPayload) -> (ClipboardKind, String, usize
             (ClipboardKind::Text, preview, text.len())
         }
         ClipboardPayload::Html { html, plain_text } => {
-            let preview = plain_text.as_deref().unwrap_or(html).trim();
+            let plain = plain_text.as_deref().unwrap_or(html);
+            if crate::sensitive::SensitiveRules::standard().should_exclude_text(plain) {
+                return (
+                    ClipboardKind::Html,
+                    "[Sensitive content excluded]".to_string(),
+                    0,
+                );
+            }
+            let preview = plain.trim();
             let preview = if preview.len() > 120 {
                 format!("{}...", &preview[..120])
             } else {

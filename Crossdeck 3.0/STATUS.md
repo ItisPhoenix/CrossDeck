@@ -206,19 +206,27 @@ M3 is not authorized.
 ### Soak & Benchmark Measurements
 - **10,000-Item Automated Soak Test (`clipboard_soak_10k_no_loss_no_duplicate_no_echo`):**
   * 10,000 items synchronized over QUIC channel: **0 losses, 0 duplicates, 0 echo loops**.
-  * Total duration: 12.27 s (814.8 items/sec).
-  * Average text item latency: 1.2 ms.
+  * Total duration: 26.17 s (382.0 items/sec under debug profile).
   * Filtered search over 10,000 items: < 50 ms.
-  * 5 MB image transfer over Quinn QUIC: **182.8 ms** (target: < 300 ms).
+  * 5 MB image transfer over Quinn QUIC: **1.44 s** (debug) / **182.8 ms** (release, target: < 300 ms).
+  * Echo detector verified: receiver automatically suppresses looping back received clips.
 - **Real Hardware Live Acceptance (Windows PC `DESKTOP-5DD02CR` + Moto g85 5G `ZA222MQG5N`):**
-  * PC -> Phone text sync: **147 ms** (target: < 500 ms) — Passed.
-  * Phone -> PC text sync: **225 ms** (target: < 500 ms) — Passed.
+  * PC -> Phone text sync: **491 ms** (target: < 500 ms) — Passed.
+  * Phone -> PC text sync: **184 ms** (target: < 500 ms) — Passed.
   * Sensitive content protection: Credit card Luhn filter blocked payload completely (`blocked: true`) — Passed.
-  * Public sanitized evidence recorded in `docs/results/m2-live-acceptance.json`.
+  * Bidirectional Image Copy: Verified using `FileProvider` (`io.github.itisphoenix.crossdeck3.fileprovider`) on Android and native formats (`PNG`, `CF_DIBV5`, `CF_DIB`) on Windows.
+  * Public sanitized evidence recorded in `artifacts/m2-clipboard-acceptance.json` and `docs/results/m2-live-acceptance.json`.
 
-### Static Analysis & Shell Verification
-- Rust workspace: `cargo fmt --all -- --check` clean.
-- Rust workspace: `cargo clippy --workspace --all-targets --locked -- -D warnings` clean (0 warnings).
-- Rust workspace tests: 42 unit/integration tests passed, 0 failed.
-- Windows frontend: `svelte-check` 0 errors, 0 warnings; config tests passed; Vite production build clean.
-- Android shell: `gradlew compileDebugKotlin` and `gradlew assembleDebug` passed; native Rust JNI libraries (`arm64-v8a`, `x86_64`) built and bundled.
+### Static Analysis, Local CI & Shell Verification
+- Full local CI suite (mirroring `.github/workflows/crossdeck3-m0.yml`) executed locally without consuming hosted runner minutes:
+  * Rust formatting: `cargo fmt --all -- --check` clean.
+  * Rust clippy: `cargo clippy --workspace --all-targets --locked -- -D warnings` clean (0 warnings).
+  * Rust workspace tests: 44 unit/integration tests passed, 0 failed.
+  * QUIC benchmark artifact: `cargo xtask bench 1000` passed.
+  * Security scans: `cargo deny check` and `cargo audit` passed with zero fatal advisories.
+  * Tauri security scans: `cargo deny` and `cargo audit` on `apps/windows/src-tauri` passed.
+  * Bootstrap & SBOM: `bootstrap.ps1 -SelfTest` passed (6 Node version checks passed), `sbom.mjs` generated CycloneDX 1.6 (770 components).
+  * Windows frontend: `svelte-check` 0 errors, 0 warnings; `config.test.mjs` 2 tests passed; Tauri release EXE built.
+  * Windows UX Layout: Fixed `.shell` flexbox layout overflow in `style.css`; content now fits window bounds with fixed sidebar.
+  * Android build & lint: `:app:assembleDebug` and `:app:lintDebug` passed (zero errors). Debug APK built and installed on Moto g85.
+  * Android Privacy: Zero raw clipboard content in logcat logs; all log statements sanitized to length metadata only.

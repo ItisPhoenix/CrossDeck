@@ -56,6 +56,12 @@ impl ClipboardStore {
     }
 
     pub fn save_item(&self, item: &ClipboardItem) -> Result<(), String> {
+        let preview =
+            if crate::sensitive::SensitiveRules::standard().should_exclude_payload(&item.payload) {
+                "[Sensitive content excluded]".to_string()
+            } else {
+                item.preview.clone()
+            };
         let plaintext = postcard::to_allocvec(&item.payload).map_err(|e| e.to_string())?;
         let (nonce, ciphertext) = self.encrypt(&item.id, &plaintext)?;
         let kind_str = match item.kind {
@@ -85,7 +91,7 @@ impl ClipboardStore {
                 item.origin_device_id,
                 kind_str,
                 item.content_hash.as_slice(),
-                item.preview,
+                preview,
                 item.size_bytes as i64,
                 if item.pinned { 1 } else { 0 },
                 item.hlc.physical_ms as i64,

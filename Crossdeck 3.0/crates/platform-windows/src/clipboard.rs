@@ -20,7 +20,7 @@ use windows::{
                 IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
                 RemoveClipboardFormatListener, SetClipboardData,
             },
-            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
+            Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
         },
         UI::{
             Shell::{DragQueryFileW, HDROP},
@@ -265,14 +265,20 @@ fn read_clipboard_native(hwnd: HWND) -> Option<ClipboardPayload> {
             }
         }
 
+        let cf_png = RegisterClipboardFormatW(w!("PNG"));
+        let cf_html = RegisterClipboardFormatW(w!("HTML Format"));
+
         let payload = if IsClipboardFormatAvailable(CF_HDROP_ID).is_ok() {
             read_files_format()
-        } else if IsClipboardFormatAvailable(CF_UNICODETEXT_ID).is_ok() {
-            read_unicode_format()
-        } else if IsClipboardFormatAvailable(CF_DIBV5_ID).is_ok()
+        } else if (cf_png != 0 && IsClipboardFormatAvailable(cf_png).is_ok())
+            || IsClipboardFormatAvailable(CF_DIBV5_ID).is_ok()
             || IsClipboardFormatAvailable(CF_DIB_ID).is_ok()
         {
-            read_image_format()
+            read_image_format(cf_png)
+        } else if cf_html != 0 && IsClipboardFormatAvailable(cf_html).is_ok() {
+            read_html_format(cf_html)
+        } else if IsClipboardFormatAvailable(CF_UNICODETEXT_ID).is_ok() {
+            read_unicode_format()
         } else {
             None
         };
@@ -285,18 +291,21 @@ fn read_clipboard_native(hwnd: HWND) -> Option<ClipboardPayload> {
 #[cfg(windows)]
 unsafe fn read_unicode_format() -> Option<ClipboardPayload> {
     let handle = GetClipboardData(CF_UNICODETEXT_ID).ok()?;
-    let ptr = GlobalLock(HGLOBAL(handle.0));
-    if ptr.is_null() {
+    let h_mem = HGLOBAL(handle.0);
+    let max_bytes = GlobalSize(h_mem);
+    let ptr = GlobalLock(h_mem);
+    if ptr.is_null() || max_bytes < 2 {
         return None;
     }
     let u16_ptr = ptr as *const u16;
+    let max_u16 = max_bytes / 2;
     let mut len = 0;
-    while *u16_ptr.add(len) != 0 {
+    while len < max_u16 && *u16_ptr.add(len) != 0 {
         len += 1;
     }
     let slice = std::slice::from_raw_parts(u16_ptr, len);
     let text = String::from_utf16_lossy(slice);
-    let _ = GlobalUnlock(HGLOBAL(handle.0));
+    let _ = GlobalUnlock(h_mem);
 
     if SensitiveRules::standard().should_exclude_text(&text) {
         return None;
@@ -349,15 +358,93 @@ unsafe fn read_files_format() -> Option<ClipboardPayload> {
 }
 
 #[cfg(windows)]
-unsafe fn read_image_format() -> Option<ClipboardPayload> {
-    let format_id = if IsClipboardFormatAvailable(CF_DIBV5_ID).is_ok() {
-        CF_DIBV5_ID
+unsafe fn read_html_format(cf_html: u32) -> Option<ClipboardPayload> {
+    let handle = GetClipboardData(cf_html).ok()?;
+    let h_mem = HGLOBAL(handle.0);
+    let size = GlobalSize(h_mem);
+    let ptr = GlobalLock(h_mem);
+    if ptr.is_null() || size == 0 {
+        return None;
+    }
+    let slice = std::slice::from_raw_parts(ptr as *const u8, size);
+    let nul_pos = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    let raw_str = String::from_utf8_lossy(&slice[..nul_pos]).into_owned();
+    let _ = GlobalUnlock(h_mem);
+
+    let mut start_frag = None;
+    let mut end_frag = None;
+    for line in raw_str.lines() {
+        if let Some(rest) = line.strip_prefix("StartFragment:") {
+            start_frag = rest.trim().parse::<usize>().ok();
+        } else if let Some(rest) = line.strip_prefix("EndFragment:") {
+            end_frag = rest.trim().parse::<usize>().ok();
+        }
+    }
+
+    let html = if let (Some(s), Some(e)) = (start_frag, end_frag) {
+        if s <= e && e <= raw_str.len() {
+            raw_str[s..e].to_string()
+        } else {
+            raw_str
+        }
     } else {
-        CF_DIB_ID
+        raw_str
+    };
+
+    let plain_text = read_unicode_format().and_then(|p| match p {
+        ClipboardPayload::Text(t) => Some(t),
+        _ => None,
+    });
+
+    Some(ClipboardPayload::Html { html, plain_text })
+}
+
+#[cfg(windows)]
+unsafe fn read_image_format(cf_png: u32) -> Option<ClipboardPayload> {
+    if cf_png != 0
+        && IsClipboardFormatAvailable(cf_png).is_ok()
+        && let Ok(handle) = GetClipboardData(cf_png)
+    {
+        let h_mem = HGLOBAL(handle.0);
+        let size = GlobalSize(h_mem);
+        let ptr = GlobalLock(h_mem);
+        if !ptr.is_null() && size > 8 {
+            let slice = std::slice::from_raw_parts(ptr as *const u8, size);
+            if slice.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']) {
+                let mut width = None;
+                let mut height = None;
+                if slice.len() >= 24 {
+                    width = Some(u32::from_be_bytes(
+                        slice[16..20].try_into().unwrap_or([0; 4]),
+                    ));
+                    height = Some(u32::from_be_bytes(
+                        slice[20..24].try_into().unwrap_or([0; 4]),
+                    ));
+                }
+                let data = slice.to_vec();
+                let _ = GlobalUnlock(h_mem);
+                return Some(ClipboardPayload::Image {
+                    mime_type: "image/png".to_string(),
+                    data,
+                    width,
+                    height,
+                    thumbnail: None,
+                });
+            }
+            let _ = GlobalUnlock(h_mem);
+        }
+    }
+
+    let (format_id, is_v5) = if IsClipboardFormatAvailable(CF_DIBV5_ID).is_ok() {
+        (CF_DIBV5_ID, true)
+    } else {
+        (CF_DIB_ID, false)
     };
     let handle = GetClipboardData(format_id).ok()?;
-    let ptr = GlobalLock(HGLOBAL(handle.0));
-    if ptr.is_null() {
+    let h_mem = HGLOBAL(handle.0);
+    let alloc_size = GlobalSize(h_mem);
+    let ptr = GlobalLock(h_mem);
+    if ptr.is_null() || alloc_size < 40 {
         return None;
     }
 
@@ -369,20 +456,23 @@ unsafe fn read_image_format() -> Option<ClipboardPayload> {
     let image_size = u32::from_le_bytes(slice[20..24].try_into().unwrap()) as usize;
 
     let row_size = (width as usize * bit_count).div_ceil(32) * 4;
-    let total_bytes = if image_size > 0 {
+    let calc_bytes = if image_size > 0 {
         header_size + image_size
     } else {
         header_size + row_size * height as usize
     };
-
-    let total_bytes = total_bytes.min(5 * 1024 * 1024);
+    let total_bytes = calc_bytes.min(alloc_size).min(5 * 1024 * 1024);
     let data_slice = std::slice::from_raw_parts(ptr as *const u8, total_bytes);
     let data = data_slice.to_vec();
 
-    let _ = GlobalUnlock(HGLOBAL(handle.0));
+    let _ = GlobalUnlock(h_mem);
 
     Some(ClipboardPayload::Image {
-        mime_type: "image/bmp".to_string(),
+        mime_type: if is_v5 {
+            "image/x-dibv5".to_string()
+        } else {
+            "image/bmp".to_string()
+        },
         data,
         width: Some(width),
         height: Some(height),
@@ -465,17 +555,128 @@ pub fn write_clipboard(
                     }
                 }
             }
-            ClipboardPayload::Image { data, .. } => {
-                let h_mem = GlobalAlloc(GMEM_MOVEABLE, data.len())
-                    .map_err(|e| format!("GlobalAlloc failed: {e}"))?;
-                let ptr = GlobalLock(h_mem);
-                if !ptr.is_null() {
-                    std::ptr::copy_nonoverlapping(data.as_ptr(), ptr as *mut u8, data.len());
-                    let _ = GlobalUnlock(h_mem);
-                    let _ = SetClipboardData(CF_DIB_ID, Some(HANDLE(h_mem.0)));
+            ClipboardPayload::Image {
+                data, mime_type, ..
+            } => {
+                let cf_png = RegisterClipboardFormatW(w!("PNG"));
+                if data.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'])
+                    || mime_type.contains("png")
+                {
+                    if cf_png != 0
+                        && let Ok(h_mem) = GlobalAlloc(GMEM_MOVEABLE, data.len())
+                    {
+                        let ptr = GlobalLock(h_mem);
+                        if !ptr.is_null() {
+                            std::ptr::copy_nonoverlapping(
+                                data.as_ptr(),
+                                ptr as *mut u8,
+                                data.len(),
+                            );
+                            let _ = GlobalUnlock(h_mem);
+                            let _ = SetClipboardData(cf_png, Some(HANDLE(h_mem.0)));
+                        }
+                    }
+                } else {
+                    let is_v5 = if data.len() >= 4 {
+                        u32::from_le_bytes(data[0..4].try_into().unwrap_or([0; 4])) >= 120
+                    } else {
+                        false
+                    };
+                    let target_format = if is_v5 { CF_DIBV5_ID } else { CF_DIB_ID };
+                    if let Ok(h_mem) = GlobalAlloc(GMEM_MOVEABLE, data.len()) {
+                        let ptr = GlobalLock(h_mem);
+                        if !ptr.is_null() {
+                            std::ptr::copy_nonoverlapping(
+                                data.as_ptr(),
+                                ptr as *mut u8,
+                                data.len(),
+                            );
+                            let _ = GlobalUnlock(h_mem);
+                            let _ = SetClipboardData(target_format, Some(HANDLE(h_mem.0)));
+                            if is_v5 && let Ok(h_leg) = GlobalAlloc(GMEM_MOVEABLE, data.len()) {
+                                let p_leg = GlobalLock(h_leg);
+                                if !p_leg.is_null() {
+                                    std::ptr::copy_nonoverlapping(
+                                        data.as_ptr(),
+                                        p_leg as *mut u8,
+                                        data.len(),
+                                    );
+                                    let _ = GlobalUnlock(h_leg);
+                                    let _ = SetClipboardData(CF_DIB_ID, Some(HANDLE(h_leg.0)));
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            ClipboardPayload::Files { .. } => {}
+            ClipboardPayload::Files { files, .. } => {
+                let mut valid_paths = Vec::new();
+                for f in files {
+                    if let Some(p) = &f.path
+                        && std::path::Path::new(p).exists()
+                    {
+                        valid_paths.push(p.clone());
+                    }
+                }
+                if !valid_paths.is_empty() {
+                    let mut wide_chars: Vec<u16> = Vec::new();
+                    for path in &valid_paths {
+                        wide_chars.extend(path.encode_utf16());
+                        wide_chars.push(0);
+                    }
+                    wide_chars.push(0);
+
+                    let total_bytes = 20 + wide_chars.len() * 2;
+                    if let Ok(h_mem) = GlobalAlloc(GMEM_MOVEABLE, total_bytes) {
+                        let ptr = GlobalLock(h_mem);
+                        if !ptr.is_null() {
+                            let p_files = 20u32;
+                            let f_wide = 1i32;
+                            let raw = ptr as *mut u8;
+                            std::ptr::write_bytes(raw, 0, 20);
+                            std::ptr::copy_nonoverlapping(
+                                &p_files as *const u32 as *const u8,
+                                raw,
+                                4,
+                            );
+                            std::ptr::copy_nonoverlapping(
+                                &f_wide as *const i32 as *const u8,
+                                raw.add(16),
+                                4,
+                            );
+                            std::ptr::copy_nonoverlapping(
+                                wide_chars.as_ptr() as *const u8,
+                                raw.add(20),
+                                wide_chars.len() * 2,
+                            );
+                            let _ = GlobalUnlock(h_mem);
+                            let _ = SetClipboardData(CF_HDROP_ID, Some(HANDLE(h_mem.0)));
+                        }
+                    }
+                }
+                let names_text = files
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                let units: Vec<u16> = names_text
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                let bytes = units.len() * 2;
+                if let Ok(h_mem) = GlobalAlloc(GMEM_MOVEABLE, bytes) {
+                    let ptr = GlobalLock(h_mem);
+                    if !ptr.is_null() {
+                        std::ptr::copy_nonoverlapping(
+                            units.as_ptr() as *const u8,
+                            ptr as *mut u8,
+                            bytes,
+                        );
+                        let _ = GlobalUnlock(h_mem);
+                        let _ = SetClipboardData(CF_UNICODETEXT_ID, Some(HANDLE(h_mem.0)));
+                    }
+                }
+            }
         }
 
         let _ = CloseClipboard();
@@ -565,6 +766,68 @@ mod tests {
                 caught,
                 "ClipboardWatcher must catch external clipboard write"
             );
+        }
+    }
+
+    #[test]
+    fn test_clipboard_image_roundtrip() {
+        #[cfg(windows)]
+        {
+            let dummy_echo = Arc::new(Mutex::new(EchoDetector::new(10)));
+            let sample_png = vec![
+                0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0x00, 0x00, 0x00, 0x0d, b'I',
+                b'H', b'D', b'R', 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00,
+                0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89,
+            ];
+            let payload = ClipboardPayload::Image {
+                mime_type: "image/png".to_string(),
+                data: sample_png.clone(),
+                width: Some(1),
+                height: Some(1),
+                thumbnail: None,
+            };
+            write_clipboard(&payload, &dummy_echo).unwrap();
+            let read_back =
+                read_clipboard_native(HWND::default()).expect("Must read back clipboard");
+            match read_back {
+                ClipboardPayload::Image {
+                    data, mime_type, ..
+                } => {
+                    assert_eq!(mime_type, "image/png");
+                    assert!(data.starts_with(&[0x89, b'P', b'N', b'G']));
+                }
+                other => panic!("Expected Image payload, got: {:?}", other),
+            }
+        }
+    }
+
+    #[test]
+    fn test_clipboard_files_roundtrip() {
+        #[cfg(windows)]
+        {
+            let dummy_echo = Arc::new(Mutex::new(EchoDetector::new(10)));
+            let temp_dir = std::env::temp_dir();
+            let test_file = temp_dir.join("crossdeck_test_clip.txt");
+            std::fs::write(&test_file, b"test content").unwrap();
+            let payload = ClipboardPayload::Files {
+                files: vec![clipboard::FileEntry {
+                    name: "crossdeck_test_clip.txt".to_string(),
+                    size: 12,
+                    path: Some(test_file.to_string_lossy().to_string()),
+                }],
+                total_size: 12,
+            };
+            write_clipboard(&payload, &dummy_echo).unwrap();
+            let read_back =
+                read_clipboard_native(HWND::default()).expect("Must read back clipboard");
+            let _ = std::fs::remove_file(test_file);
+            match read_back {
+                ClipboardPayload::Files { files, .. } => {
+                    assert_eq!(files.len(), 1);
+                    assert_eq!(files[0].name, "crossdeck_test_clip.txt");
+                }
+                other => panic!("Expected Files payload, got: {:?}", other),
+            }
         }
     }
 }

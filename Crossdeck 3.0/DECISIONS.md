@@ -175,4 +175,29 @@ Verified registered `CrossDeck3` Run command line (`"D:\crossdeck\crossdeck 3.0\
 - When `Engine::start` with `port == 0` bound TCP first and reused the TCP ephemeral port for QUIC UDP, binding frequently failed with OS error 10013 (`WSAEACCES`).
 - Updated `Engine::start` with an ephemeral port probe loop that tests UDP binding first to ensure the OS allocates a non-excluded port before binding TCP and Quinn.
 
+## 2026-11-15: M2 Clipboard format precedence, Windows UX layout, and queue reliability
+
+### Windows clipboard format precedence & image copy
+- Previously, `read_clipboard_native` checked `CF_UNICODETEXT` before `CF_DIB` / `CF_DIBV5`. When images were copied from browsers or Snipping Tool, Windows applications frequently attached URL or OCR plain text alongside the image, causing CrossDeck to misclassify the image as text.
+- Reordered precedence to: Files (`CF_HDROP`) -> Images (`PNG`, `CF_DIBV5`, `CF_DIB`) -> HTML (`HTML Format`) -> Text (`CF_UNICODETEXT`).
+- Updated `write_clipboard` to register and write native `PNG` format alongside standard `CF_DIBV5` and legacy `CF_DIB`, ensuring full compatibility with Windows Paint, Photoshop, browsers, and Office.
+- On Android, implemented `FileProvider` (`io.github.itisphoenix.crossdeck3.fileprovider`) to stage received remote images in app cache and expose content URIs (`ClipData.newUri`), providing seamless paste support in Android apps.
+
+### Windows Tauri UI layout overflow fix
+- In `apps/windows/src/style.css`, `.shell` was a flex container with a 232px rail sidebar. The `main` container had `width: min(100%, 1420px)`, which under flex row layout calculated 100% of the parent width before deducting the rail, forcing the content area 232px outside the right window border.
+- Refactored `main` to `flex: 1 1 0%; min-width: 0; max-width: 100%; height: 100vh; overflow-y: auto; overflow-x: hidden; box-sizing: border-box;`.
+- Pinned `.shell` and `html, body` to `overflow: hidden; width: 100vw; height: 100vh;`, preventing any window overflow and allowing the content column to scroll vertically while keeping the navigation rail fixed.
+- Added `min-width: 0` and `overflow: hidden` on clip list rows and previews to ensure long URLs or base64 previews truncate with ellipsis without breaking flex item boundaries.
+
+### Bounded FIFO queue for incoming clipboard synchronization
+- In `Engine`, incoming clipboard items were previously stored in a single `Option<ClipboardItem>` mutex slot. During rapid burst transfers or background Android polling intervals, intermediate clipboard items were overwritten by newer items before being consumed.
+- Replaced the single slot with a bounded FIFO `VecDeque<ClipboardItem>` (`clipboard_rx_queue`, capacity 100).
+- Updated Android `ConnectionService::pollIncomingClipboard` to drain up to 20 queued items per iteration with small inter-item delays (50 ms), guaranteeing 0 lost updates under burst copy operations.
+
+### Android privacy & logcat sanitization
+- Completely removed raw clipboard strings, URLs, credit card numbers, and image bytes from Android `Log.i` / `Log.d` statements across `ConnectionService` and `MainActivity`.
+- Logs record only non-sensitive metadata (such as payload byte size or text character length) to prevent credentials, tokens, or personal clips from leaking into OS logcat.
+- Previews for clips identified as sensitive (e.g. Luhn-valid credit card numbers) are masked to `"[Sensitive content excluded]"` in both SQLite history and UI display.
+
+
 

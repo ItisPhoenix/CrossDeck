@@ -1,5 +1,22 @@
 # Changelog
 
+## v3.0.0-m2 — 2026-11-15
+
+Milestone 2: Real-time bidirectional clipboard synchronization, encrypted history, search, and privacy protection.
+- Bidirectional synchronization for Text, HTML, URLs, Images (`PNG`, `CF_DIBV5`, `CF_DIB`, `FileProvider`), and Files/Folders (`CF_HDROP`).
+- Image format priority over plain text on Windows to eliminate misdetection of copied images with URLs/alt text.
+- Encrypted SQLite clipboard history with AES-256-GCM row encryption and Postcard binary serialization.
+- Full-text search and filtering across clips with instant item pinning, deletion, and selective clearing.
+- Sensitive content protection: Luhn algorithm credit card filtering and Windows privacy flags (`CanIncludeInClipboardHistory`, `ExcludeClipboardContentFromMonitorProcessing`).
+- Android privacy sanitization: completely removed raw clipboard text and image contents from Android logcat logs.
+- Echo loop prevention: bidirectional `EchoDetector` with bounded LRU caches (500 items), Windows local write hash suppression, and Android label/timestamp suppression.
+- High-throughput queueing: `clipboard_rx_queue` eliminates lost updates during bursts or background polling delays.
+- Windows UI layout fix: resolved flexbox container overflow where main content extended outside the window bounds; pinned sidebar navigation and responsive truncation.
+- 10,000-item soak test passed with 0 losses, 0 duplicates, and 0 echo loops.
+- Real hardware acceptance passed on Moto g85 5G + Windows 11 PC (PC->Phone: 491 ms, Phone->PC: 184 ms, sensitive filter: 100% blocked).
+- Full local CI suite (formatting, clippy, cargo test, security audits, sbom, android lint) passed without using hosted GitHub Actions minutes.
+- No M3 features (file transfer engine, media streaming, deck input) released.
+
 ## v3.0.0-m1 — 2026-11-14
 
 Milestone 1: Identity, pairing, discovery, and automatic reconnection.

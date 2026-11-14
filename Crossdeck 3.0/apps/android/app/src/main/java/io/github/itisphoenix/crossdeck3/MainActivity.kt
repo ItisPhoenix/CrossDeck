@@ -158,15 +158,47 @@ class MainActivity : ComponentActivity() {
                     val clip = cb.primaryClip ?: return@OnPrimaryClipChangedListener
                     if (clip.itemCount > 0) {
                         val desc = clip.description
+                        if (desc.label == "CrossDeck") return@OnPrimaryClipChangedListener
+
                         val isSensitive = if (Build.VERSION.SDK_INT >= 33) {
                             desc.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
                         } else false
-                        if (!isSensitive) {
-                            val text = clip.getItemAt(0).text?.toString() ?: clip.getItemAt(0).uri?.toString()
-                            if (!text.isNullOrBlank()) {
+                        if (isSensitive) return@OnPrimaryClipChangedListener
+
+                        val item = clip.getItemAt(0)
+                        val uri = item.uri
+                        if (uri != null) {
+                            val mime = context.contentResolver.getType(uri) ?: ""
+                            if (mime.startsWith("image/") || uri.toString().contains("image")) {
                                 coroutineScope.launch(Dispatchers.IO) {
-                                    runCatching { app.clipboardSendText(text) }
+                                    runCatching {
+                                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                                        if (bytes != null && bytes.isNotEmpty() && bytes.size <= 5 * 1024 * 1024) {
+                                            app.clipboardSendImage(mime.ifEmpty { "image/png" }, bytes, null, null)
+                                        }
+                                    }
                                 }
+                                return@OnPrimaryClipChangedListener
+                            }
+                        }
+
+                        if (desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML)) {
+                            val html = item.htmlText
+                            val plain = item.text?.toString()
+                            if (!html.isNullOrBlank()) {
+                                if (html == ConnectionService.lastAppliedText && System.currentTimeMillis() - ConnectionService.lastAppliedTime < 5000) return@OnPrimaryClipChangedListener
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    runCatching { app.clipboardSendHtml(html, plain) }
+                                }
+                                return@OnPrimaryClipChangedListener
+                            }
+                        }
+
+                        val text = item.text?.toString() ?: uri?.toString()
+                        if (!text.isNullOrBlank()) {
+                            if (text == ConnectionService.lastAppliedText && System.currentTimeMillis() - ConnectionService.lastAppliedTime < 5000) return@OnPrimaryClipChangedListener
+                            coroutineScope.launch(Dispatchers.IO) {
+                                runCatching { app.clipboardSendText(text) }
                             }
                         }
                     }
@@ -220,7 +252,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         val text = intent.getStringExtra("text")
         if (!text.isNullOrBlank()) {
-            android.util.Log.i("CrossDeckClip", "onNewIntent sending text: $text")
+            android.util.Log.i("CrossDeckClip", "onNewIntent sending clip length=${text.length}")
             val app = application as CrossDeckApplication
             lifecycleScope.launch(Dispatchers.IO) {
                 runCatching { app.clipboardSendText(text) }

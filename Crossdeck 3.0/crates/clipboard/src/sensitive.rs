@@ -57,6 +57,24 @@ impl SensitiveRules {
     pub fn should_exclude_text(&self, text: &str) -> bool {
         self.filter_card_numbers && Self::is_credit_card(text)
     }
+
+    pub fn should_exclude_payload(&self, payload: &crate::model::ClipboardPayload) -> bool {
+        match payload {
+            crate::model::ClipboardPayload::Text(text) => self.should_exclude_text(text),
+            crate::model::ClipboardPayload::Link(url) => self.should_exclude_text(url),
+            crate::model::ClipboardPayload::Html { html, plain_text } => {
+                if plain_text
+                    .as_deref()
+                    .is_some_and(|plain| self.should_exclude_text(plain))
+                {
+                    return true;
+                }
+                self.should_exclude_text(html)
+            }
+            crate::model::ClipboardPayload::Image { .. } => false,
+            crate::model::ClipboardPayload::Files { .. } => false,
+        }
+    }
 }
 
 #[cfg(test)]

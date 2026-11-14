@@ -133,39 +133,85 @@ class ConnectionService : Service() {
         while (clipPolling) {
             try {
                 val app = application as CrossDeckApplication
-                val latest = app.clipboardPollLatest()
-                if (latest != null) {
-                    val root = org.json.JSONObject(latest)
-                    val payload = root.optJSONObject("payload")
-                    val textToCopy: String? = when {
-                        payload?.has("Text") == true -> payload.getString("Text")
-                        payload?.has("Link") == true -> payload.getString("Link")
-                        payload?.has("Html") == true -> {
-                            val h = payload.optJSONObject("Html")
-                            h?.optString("plain_text")?.takeIf { it.isNotBlank() } ?: h?.optString("html")
-                        }
-                        payload?.has("type") == true -> when (payload.getString("type")) {
-                            "text", "link" -> payload.optString("data", payload.optString("content"))
-                            "html" -> payload.optJSONObject("data")?.optString("plain")
-                            else -> null
-                        }
-                        else -> root.optString("preview").takeIf { it.isNotBlank() }
-                    }
-                    if (!textToCopy.isNullOrBlank()) {
-                        android.util.Log.i("CrossDeckClip", "Applied remote clip: $textToCopy")
-                        android.os.Handler(android.os.Looper.getMainLooper()).post {
-                            runCatching {
-                                val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                cb.setPrimaryClip(android.content.ClipData.newPlainText("CrossDeck", textToCopy))
-                            }
-                        }
-                    }
+                var latest = app.clipboardPollLatest()
+                var batchCount = 0
+                while (latest != null && batchCount < 20) {
+                    batchCount++
+                    applyRemoteClipboard(latest)
+                    latest = app.clipboardPollLatest()
                 }
             } catch (_: Throwable) {}
             try {
-                Thread.sleep(25)
+                Thread.sleep(50)
             } catch (_: InterruptedException) {
                 break
+            }
+        }
+    }
+
+    private fun applyRemoteClipboard(jsonStr: String) {
+        val root = org.json.JSONObject(jsonStr)
+        val payload = root.optJSONObject("payload") ?: return
+
+        if (payload.has("Image")) {
+            val img = payload.getJSONObject("Image")
+            val mimeType = img.optString("mime_type", "image/png")
+            val dataArr = img.optJSONArray("data")
+            if (dataArr != null && dataArr.length() > 0) {
+                val bytes = ByteArray(dataArr.length()) { i -> dataArr.getInt(i).toByte() }
+                val ext = if (mimeType.contains("png")) "png" else if (mimeType.contains("jpeg") || mimeType.contains("jpg")) "jpg" else "bmp"
+                val file = java.io.File(cacheDir, "remote_clip.$ext")
+                file.writeBytes(bytes)
+                android.util.Log.i("CrossDeckClip", "Applied remote image: size=${bytes.size} mime=$mimeType")
+                lastAppliedText = file.absolutePath
+                lastAppliedTime = System.currentTimeMillis()
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    runCatching {
+                        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                        val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        val clip = android.content.ClipData.newUri(contentResolver, "CrossDeck", uri)
+                        cb.setPrimaryClip(clip)
+                    }
+                }
+            }
+            return
+        }
+
+        if (payload.has("Html")) {
+            val h = payload.getJSONObject("Html")
+            val html = h.optString("html")
+            val plain = h.optString("plain_text").takeIf { it.isNotBlank() } ?: html
+            android.util.Log.i("CrossDeckClip", "Applied remote html: length=${html.length}")
+            lastAppliedText = plain
+            lastAppliedTime = System.currentTimeMillis()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cb.setPrimaryClip(android.content.ClipData.newHtmlText("CrossDeck", plain, html))
+                }
+            }
+            return
+        }
+
+        val textToCopy: String? = when {
+            payload.has("Text") -> payload.getString("Text")
+            payload.has("Link") -> payload.getString("Link")
+            payload.has("type") -> when (payload.getString("type")) {
+                "text", "link" -> payload.optString("data", payload.optString("content"))
+                else -> null
+            }
+            else -> root.optString("preview").takeIf { it.isNotBlank() }
+        }
+
+        if (!textToCopy.isNullOrBlank()) {
+            android.util.Log.i("CrossDeckClip", "Applied remote clip: length=${textToCopy.length}")
+            lastAppliedText = textToCopy
+            lastAppliedTime = System.currentTimeMillis()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    cb.setPrimaryClip(android.content.ClipData.newPlainText("CrossDeck", textToCopy))
+                }
             }
         }
     }
@@ -177,7 +223,7 @@ class ConnectionService : Service() {
                 val text = intent.getStringExtra("text")
                 if (!text.isNullOrBlank()) {
                     val app = application as CrossDeckApplication
-                    android.util.Log.i("CrossDeckClip", "ACTION_SEND_CLIPBOARD text length=${text.length}")
+                    android.util.Log.d("CrossDeckClip", "ACTION_SEND_CLIPBOARD length=${text.length}")
                     runCatching { app.clipboardSendText(text) }
                 }
             }
@@ -186,30 +232,7 @@ class ConnectionService : Service() {
                 val latest = app.clipboardPollLatest()
                 if (latest != null) {
                     runCatching {
-                        val root = org.json.JSONObject(latest)
-                        val payload = root.optJSONObject("payload")
-                        val textToCopy: String? = when {
-                            payload?.has("Text") == true -> payload.getString("Text")
-                            payload?.has("Link") == true -> payload.getString("Link")
-                            payload?.has("Html") == true -> {
-                                val h = payload.optJSONObject("Html")
-                                h?.optString("plain_text")?.takeIf { it.isNotBlank() } ?: h?.optString("html")
-                            }
-                            payload?.has("type") == true -> when (payload.getString("type")) {
-                                "text", "link" -> payload.optString("data", payload.optString("content"))
-                                "html" -> payload.optJSONObject("data")?.optString("plain")
-                                else -> null
-                            }
-                            else -> root.optString("preview").takeIf { it.isNotBlank() }
-                        }
-                        if (!textToCopy.isNullOrBlank()) {
-                            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                runCatching {
-                                    val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                                    cb.setPrimaryClip(android.content.ClipData.newPlainText("CrossDeck", textToCopy))
-                                }
-                            }
-                        }
+                        applyRemoteClipboard(latest)
                     }
                 }
             }
@@ -325,5 +348,7 @@ class ConnectionService : Service() {
         const val ACTION_REFRESH_NEARBY = "io.github.itisphoenix.crossdeck3.REFRESH_NEARBY"
         const val ACTION_SYNC_CLIPBOARD = "io.github.itisphoenix.crossdeck3.SYNC_CLIPBOARD"
         const val ACTION_SEND_CLIPBOARD = "io.github.itisphoenix.crossdeck3.SEND_CLIPBOARD"
+        @Volatile var lastAppliedText: String? = null
+        @Volatile var lastAppliedTime: Long = 0L
     }
 }

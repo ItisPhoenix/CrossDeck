@@ -45,7 +45,7 @@ pub struct Engine {
     pub clipboard_store: Arc<clipboard::ClipboardStore>,
     pub echo_detector: Arc<Mutex<clipboard::EchoDetector>>,
     hlc: Mutex<clipboard::HybridClock>,
-    latest_remote_clipboard: Mutex<Option<clipboard::ClipboardItem>>,
+    clipboard_rx_queue: Mutex<std::collections::VecDeque<clipboard::ClipboardItem>>,
     on_clipboard_rx: Mutex<Option<ClipboardRxCallback>>,
     endpoint: quinn::Endpoint,
     policy: Arc<RwLock<transport::Policy>>,
@@ -181,7 +181,7 @@ impl Engine {
         let clipboard_store = Arc::new(clipboard::ClipboardStore::open(&clipboard_db, key)?);
         let echo_detector = Arc::new(Mutex::new(clipboard::EchoDetector::default()));
         let hlc = Mutex::new(clipboard::HybridClock::now(&identity.device_id));
-        let latest_remote_clipboard = Mutex::new(None);
+        let clipboard_rx_queue = Mutex::new(std::collections::VecDeque::with_capacity(100));
         let on_clipboard_rx = Mutex::new(None);
         let engine = Arc::new(Self {
             identity,
@@ -190,7 +190,7 @@ impl Engine {
             clipboard_store,
             echo_detector,
             hlc,
-            latest_remote_clipboard,
+            clipboard_rx_queue,
             on_clipboard_rx,
             endpoint,
             policy,
@@ -452,7 +452,7 @@ impl Engine {
         self.echo_detector.clone()
     }
     pub fn poll_latest_remote_clipboard(&self) -> Option<clipboard::ClipboardItem> {
-        self.latest_remote_clipboard.lock().ok()?.take()
+        self.clipboard_rx_queue.lock().ok()?.pop_front()
     }
     pub fn on_clipboard(&self, callback: Arc<dyn Fn(clipboard::ClipboardItem) + Send + Sync>) {
         if let Ok(mut rx) = self.on_clipboard_rx.lock() {
@@ -463,6 +463,9 @@ impl Engine {
         self: &Arc<Self>,
         payload: clipboard::ClipboardPayload,
     ) -> Result<clipboard::ClipboardItem, String> {
+        if clipboard::SensitiveRules::standard().should_exclude_payload(&payload) {
+            return Err("Sensitive content excluded from synchronization".into());
+        }
         let hash = clipboard::compute_hash(&payload);
         if self
             .echo_detector
@@ -928,6 +931,9 @@ impl Engine {
                 }
                 Message::Heartbeat => {}
                 Message::Clipboard { item } => {
+                    if clipboard::SensitiveRules::standard().should_exclude_payload(&item.payload) {
+                        return Ok(());
+                    }
                     let is_echo = self
                         .echo_detector
                         .lock()
@@ -941,8 +947,11 @@ impl Engine {
                             clock.tick(Some(&item.hlc));
                         }
                         let _ = self.clipboard_store.save_item(&item);
-                        if let Ok(mut latest) = self.latest_remote_clipboard.lock() {
-                            *latest = Some(item.clone());
+                        if let Ok(mut queue) = self.clipboard_rx_queue.lock() {
+                            if queue.len() >= 100 {
+                                queue.pop_front();
+                            }
+                            queue.push_back(item.clone());
                         }
                         let cb = self.on_clipboard_rx.lock().ok().and_then(|g| g.clone());
                         if let Some(cb) = cb {
@@ -1531,13 +1540,21 @@ mod tests {
         );
 
         // 6. Test echo suppression
-        let echo_caught = b
-            .echo_detector
-            .lock()
-            .unwrap()
-            .is_duplicate_or_echo(&img_item.id, &img_item.content_hash);
+        let wait_b_echo = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if b.echo_detector
+                    .lock()
+                    .unwrap()
+                    .is_duplicate_or_echo(&img_item.id, &img_item.content_hash)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
         assert!(
-            echo_caught,
+            wait_b_echo.is_ok(),
             "Echo detector on receiver must suppress received item from looping back"
         );
 

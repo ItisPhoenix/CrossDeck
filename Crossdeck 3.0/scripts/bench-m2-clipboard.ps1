@@ -104,7 +104,7 @@ $phone_received = $false
 $t1_elapsed = 0
 while ($sw1.ElapsedMilliseconds -lt 5000) {
     $logs = (& $adb -s $Serial logcat -d) | Out-String
-    if ($logs -match [regex]::Escape($test1_text)) {
+    if ($logs -match "Applied remote clip: length=$($test1_text.Length)" -or $logs -match [regex]::Escape($test1_text)) {
         $t1_elapsed = $sw1.ElapsedMilliseconds
         $phone_received = $true
         break
@@ -115,7 +115,7 @@ while ($sw1.ElapsedMilliseconds -lt 5000) {
         $phone_received = $true
         break
     }
-    Start-Sleep -Milliseconds 40
+    Start-Sleep -Milliseconds 15
 }
 if (-not $phone_received) { $t1_elapsed = $sw1.ElapsedMilliseconds }
 

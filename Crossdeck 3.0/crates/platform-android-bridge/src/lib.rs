@@ -77,6 +77,38 @@ impl Client {
             .map(|_| ())
             .map_err(|e| BridgeError::Failure { detail: e })
     }
+    pub fn clipboard_send_html(
+        &self,
+        html: String,
+        plain_text: Option<String>,
+    ) -> Result<(), BridgeError> {
+        let _entered = self.runtime.enter();
+        let payload = clipboard::ClipboardPayload::Html { html, plain_text };
+        self.runtime
+            .block_on(self.engine.broadcast_clipboard(payload))
+            .map(|_| ())
+            .map_err(|e| BridgeError::Failure { detail: e })
+    }
+    pub fn clipboard_send_image(
+        &self,
+        mime_type: String,
+        data: Vec<u8>,
+        width: Option<u32>,
+        height: Option<u32>,
+    ) -> Result<(), BridgeError> {
+        let _entered = self.runtime.enter();
+        let payload = clipboard::ClipboardPayload::Image {
+            mime_type,
+            data,
+            width,
+            height,
+            thumbnail: None,
+        };
+        self.runtime
+            .block_on(self.engine.broadcast_clipboard(payload))
+            .map(|_| ())
+            .map_err(|e| BridgeError::Failure { detail: e })
+    }
     pub fn clipboard_history(
         &self,
         query: String,

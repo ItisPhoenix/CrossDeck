@@ -88,6 +88,36 @@ trust is missing, the other must also return to bilateral confirmation; it must 
 silently reconstruct trust. Known-peer reconnect requires no approval. The lower
 fingerprint initiates automatic reconnect to prevent competing duplicate channels.
 
-Discovery races persisted address hints, mDNS and bounded UDP subnet replies. The
-anonymous BLE product UUID `4a5eac10-6a93-4d4e-aac3-75b4569ab001` is only a wake hint;
-it contains no device id/name/key, confers no trust, and debounces retries to five seconds.
+## M2 Clipboard protocol
+
+Extends the control channel with message tag 5 for authenticated bidirectional clipboard exchange over mutual TLS 1.3 QUIC and TCP streams:
+
+| Enum tag | Message | Ordered fields |
+| --- | --- | --- |
+| 5 | Clipboard | item: ClipboardItem |
+
+### ClipboardItem schema (Postcard serialized)
+- `id`: String (UUID v4)
+- `hlc`: HybridLogicalClock (`physical_time_ms: u64`, `logical_counter: u32`, `node_id: String`)
+- `content_hash`: `[u8; 32]` (BLAKE3 hash over payload)
+- `byte_size`: `usize`
+- `kind`: `ClipboardKind` (`Text`, `Html`, `Link`, `Image`, `Files`)
+- `preview`: String (max 120 chars, sensitive previews redacted to `"[Sensitive content excluded]"`)
+- `created_at_ms`: `u64`
+- `payload`: `ClipboardPayload`
+
+### ClipboardPayload variants
+- `Text(String)`
+- `Html { html: String, plain_text: Option<String> }`
+- `Link(String)`
+- `Image { mime_type: String, data: Vec<u8>, width: Option<u32>, height: Option<u32>, thumbnail: Option<Vec<u8>> }`
+- `Files { files: Vec<FileEntry>, total_size: u64 }` where `FileEntry { name: String, size: u64, path: Option<String> }`
+
+### Loop prevention & causal ordering
+- Each peer maintains an `EchoDetector` with bounded LRU caches (500 hashes, 500 item IDs).
+- Before broadcast, the originating peer records the local item in its `EchoDetector`.
+- Upon receipt, the receiver checks `EchoDetector`: if hash or ID is already seen, the item is silently dropped without re-broadcasting.
+- On Windows, local clipboard writes are tracked by hash to prevent `WM_CLIPBOARDUPDATE` from echoing locally applied remote clips.
+- On Android, `ConnectionService` labels applied clips with `"CrossDeck"` and tracks `lastAppliedTime` (5-second suppression window).
+- HLC causality guarantees monotonic time progression even across clock skews between paired devices.
+
