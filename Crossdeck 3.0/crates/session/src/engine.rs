@@ -311,6 +311,11 @@ impl Engine {
                 *self.discovery.lock().map_err(|_| "discovery unavailable")? = Some(
                     discovery::Discovery::start(&self.identity.device_id, &name, port)?,
                 );
+                *self
+                    .subnet
+                    .lock()
+                    .map_err(|_| "subnet discovery unavailable")? =
+                    discovery::SubnetDiscovery::start(&self.identity.device_id, &name, port).ok();
                 self.inner.lock().map_err(|_| "session unavailable")?.name = name;
             }
         }

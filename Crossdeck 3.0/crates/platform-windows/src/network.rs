@@ -82,8 +82,11 @@ impl NetworkWatcher {
                         let deadline = Instant::now() + Duration::from_secs(5);
                         loop {
                             let targets = peer_addresses();
-                            let ready =
-                                !targets.is_empty() && crate::has_ready_peer_route(&targets);
+                            if targets.is_empty() {
+                                was_available = false;
+                                break;
+                            }
+                            let ready = crate::has_ready_peer_route(&targets);
                             if ready {
                                 if !was_available {
                                     was_available = true;

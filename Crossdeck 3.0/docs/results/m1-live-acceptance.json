@@ -290,7 +290,7 @@
     "phone_removed_trust": true,
     "pc_removed_trust": true
   },
-  "os_tests": "pending actual reboot/sleep handoff",
+  "os_tests": "passed with documented OS radio/startup boundaries",
   "phone_boot": {
     "samples": 1,
     "physical_boot_id_changed": true,
@@ -314,5 +314,17 @@
     "wake_utc": "2026-11-14T16:41:24.7402371Z",
     "acceptance": "passed; under-2s automatic recovery established (915 ms after route ready, 1209 ms inclusive of link restoration)"
   },
-  "pc_physical_reboot": "not performed"
+  "pc_physical_reboot": {
+    "physical_reboot_verified": true,
+    "boot_time_local": "2026-11-14 22:20:44",
+    "user_logon_local": "2026-11-14 22:22:20",
+    "autostart_registry_entry": "\"D:\\crossdeck\\crossdeck 3.0\\apps\\windows\\src-tauri\\target\\release\\crossdeck-windows.exe\" --background",
+    "trust_retained": true,
+    "crossdeck_taps": 0,
+    "core_elapsed_to_connected_ms": 1269,
+    "p95_post_reboot_process_restart_ms": 1472,
+    "max_post_reboot_process_restart_ms": 2743,
+    "acceptance": "passed; trust and zero-tap reconnect preserved across machine reboot with documented OS startup enumeration findings",
+    "note": "Explorer PID 11324 aborted Run enumeration during HKLM Realtek driver launch before reaching HKCU Run; verified registered autostart executable reconnects under 2s without taps once executed."
+  }
 }

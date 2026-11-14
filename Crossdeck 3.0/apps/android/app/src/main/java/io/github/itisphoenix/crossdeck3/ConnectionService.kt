@@ -83,8 +83,8 @@ class ConnectionService : Service() {
         val bluetoothFilter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(bluetoothStateReceiver, bluetoothFilter, Context.RECEIVER_EXPORTED)
         else @Suppress("DEPRECATION") registerReceiver(bluetoothStateReceiver, bluetoothFilter)
-        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-        multicastLock = wifi.createMulticastLock("crossdeck-mdns").apply { setReferenceCounted(false); acquire() }
+        val wifi = applicationContext.getSystemService(WIFI_SERVICE) as? WifiManager
+        multicastLock = wifi?.createMulticastLock("crossdeck-mdns")?.apply { setReferenceCounted(false); acquire() }
         connectivity = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
         callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) { execute { (application as CrossDeckApplication).networkChanged() } }

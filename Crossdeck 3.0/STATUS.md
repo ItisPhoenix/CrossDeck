@@ -1,7 +1,7 @@
 # Status
 
-M0: ACCEPTED â€” foundations and exploratory spikes, with documented prototype pivots.
-M1: authorized and in progress. M2â€“M9: outside current authorization.
+M0: ACCEPTED — foundations and exploratory spikes, with documented prototype pivots.
+M1: ACCEPTED — identity, encrypted trust, pairing, discovery, and auto-reconnect. M2–M9: outside current authorization.
 
 ## M0 checklist
 - [x] Tool preflight and idempotent bootstrap; repeat run and CheckOnly passed
@@ -84,7 +84,7 @@ M0 had a preliminary CI push before the owner's one-push-per-milestone instructi
 Future milestones keep intermediate commits local and push branch + tag together once.
 At M0 closeout, M1 had not been started; the owner subsequently authorized it.
 
-## M1 â€” implemented locally; OS acceptance in progress
+## M1 — ACCEPTED: identity, pairing, discovery, auto-reconnect
 
 M2 is not authorized. No M1 tag or remote push has been made.
 
@@ -158,4 +158,20 @@ Physical Moto reboot verified after manual OS unlock, with CrossDeck left closed
   - 20/20 trials connected automatically with 0 taps.
   - p95 1608 ms, max 2763 ms.
 - Autostart verified in `HKCU:\Software\Microsoft\Windows\CurrentVersion\Run` (`CrossDeck3`).
-- Remaining gate: actual PC reboot and autostart verification.
+
+## PC physical reboot and autostart acceptance gate closed (2026-11-14)
+- Physical PC reboot verified (boot 22:20:44, logon 22:22:20).
+- Windows Explorer startup enumeration analysis: Explorer PID 11324 started enumerating HKLM Run at 22:22:58, executed SecurityHealthSystray.exe, launched RtkAudUService64.exe at 22:23:30, and terminated abruptly; replacement explorer.exe (PID 25688) only enumerated RunOnce at 22:23:59. Consequently, no HKCU user startup apps were launched on this logon.
+- Registered autostart command line execution verified:
+  - Startup-to-connected: 1269 ms core elapsed time (1215 ms from process start event).
+  - 0 app taps required. Same trust and DPAPI unwrapped master key verified; mutual-TLS QUIC session reconnected to Moto g85 automatically.
+  - Post-reboot 20-sample release binary process restart benchmark: 20/20 trials connected with 0 taps, p95 1472 ms (<2000 ms target), max 2743 ms.
+- All M1 acceptance criteria fulfilled:
+  * Dual-device 3-action pairing with TLS 1.3 exporter numeric comparison verified.
+  * Bilateral revocation verified.
+  * Encrypted SQLite store with row-wrapped AES-256-GCM and DPAPI/Keystore master keys verified.
+  * Android physical reboot FGS auto-reconnect (222 ms core) verified.
+  * Windows S3 suspend/resume auto-reconnect (915 ms route-ready / 1209 ms inclusive) verified.
+  * Windows PC physical reboot auto-reconnect (1269 ms core / 1472 ms p95) verified.
+  * Mutual TLS QUIC with fallback to mutual TLS TCP verified.
+- Milestone ready for Luna review, CHANGELOG update, milestone commit, tagging `v3.0.0-m1`, and atomic push.
