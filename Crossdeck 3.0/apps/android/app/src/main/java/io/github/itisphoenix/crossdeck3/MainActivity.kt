@@ -1,11 +1,16 @@
 package io.github.itisphoenix.crossdeck3
 
 import android.content.Intent
+import android.content.Context
+import android.content.ClipboardManager
+import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ActivityNotFoundException
 import android.app.NotificationManager
 import android.os.Build
 import android.provider.Settings
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -46,6 +51,35 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import org.json.JSONArray
+
+private data class ClipItem(
+    val id: String,
+    val originDeviceId: String,
+    val kind: String,
+    val preview: String,
+    val byteSize: Long,
+    val createdAtMs: Long,
+    val pinned: Boolean
+) {
+    companion object {
+        fun parseList(json: String): List<ClipItem> {
+            val array = JSONArray(json)
+            return (0 until array.length()).map { i ->
+                val o = array.getJSONObject(i)
+                ClipItem(
+                    id = o.getString("id"),
+                    originDeviceId = o.optString("origin_device_id"),
+                    kind = o.getString("kind"),
+                    preview = o.optString("preview"),
+                    byteSize = o.optLong("byte_size"),
+                    createdAtMs = o.optLong("created_at_ms"),
+                    pinned = o.optBoolean("pinned")
+                )
+            }
+        }
+    }
+}
 
 private data class Device(val id: String, val name: String, val address: String, val state: String, val trusted: Boolean)
 private data class Pairing(val id: String, val name: String, val code: String, val confirmed: Boolean, val seconds: Int)
@@ -82,6 +116,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val app = application as CrossDeckApplication
         startForegroundService(Intent(this, ConnectionService::class.java))
+        intent?.getStringExtra("text")?.let { text ->
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { app.clipboardSendText(text) }
+            }
+        }
         setContent {
             val systemDark = isSystemInDarkTheme()
             var darkOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
@@ -111,6 +150,30 @@ class MainActivity : ComponentActivity() {
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
+            val context = LocalContext.current
+            val coroutineScope = rememberCoroutineScope()
+            DisposableEffect(Unit) {
+                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                val listener = ClipboardManager.OnPrimaryClipChangedListener {
+                    val clip = cb.primaryClip ?: return@OnPrimaryClipChangedListener
+                    if (clip.itemCount > 0) {
+                        val desc = clip.description
+                        val isSensitive = if (Build.VERSION.SDK_INT >= 33) {
+                            desc.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false) == true
+                        } else false
+                        if (!isSensitive) {
+                            val text = clip.getItemAt(0).text?.toString() ?: clip.getItemAt(0).uri?.toString()
+                            if (!text.isNullOrBlank()) {
+                                coroutineScope.launch(Dispatchers.IO) {
+                                    runCatching { app.clipboardSendText(text) }
+                                }
+                            }
+                        }
+                    }
+                }
+                cb.addPrimaryClipChangedListener(listener)
+                onDispose { cb.removePrimaryClipChangedListener(listener) }
+            }
             LaunchedEffect(Unit) {
                 while (isActive) {
                     runCatching { withContext(Dispatchers.IO) { Snapshot.parse(app.snapshot()) } }.onSuccess { snapshot = it; error = null }.onFailure { error = it.message ?: "Unable to read device state" }
@@ -138,7 +201,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }) { padding ->
                             when (tab) {
-                                0 -> LinkScreen(snapshot, error, color("surface"), color("muted"), Modifier.padding(padding))
+                                0 -> LinkScreen(snapshot, error, app, color("surface"), color("muted"), Modifier.padding(padding))
                                 2 -> DevicesScreen(snapshot, error, app, color("surface"), color("muted"), Modifier.padding(padding))
                                 3 -> SettingsScreen(app, dark, darkOverride == null, solid, { darkOverride = it }, { darkOverride = null }, { solid = it }, Modifier.padding(padding))
                                 else -> SimpleScreen("Deck", Modifier.padding(padding))
@@ -151,38 +214,320 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val text = intent.getStringExtra("text")
+        if (!text.isNullOrBlank()) {
+            android.util.Log.i("CrossDeckClip", "onNewIntent sending text: $text")
+            val app = application as CrossDeckApplication
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { app.clipboardSendText(text) }
+            }
+        }
+    }
 }
 
-@Composable private fun LinkScreen(s: Snapshot?, loadError: String?, card: Color, muted: Color, modifier: Modifier = Modifier) {
+@Composable private fun LinkScreen(
+    s: Snapshot?,
+    loadError: String?,
+    app: CrossDeckApplication,
+    card: Color,
+    muted: Color,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val metrics = LocalMetrics.current
-    LazyColumn(modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(metrics.large), verticalArrangement = Arrangement.spacedBy(metrics.small * 2)) {
+    var sendText by remember { mutableStateOf("") }
+    var searchQuery by remember { mutableStateOf("") }
+    var kindFilter by remember { mutableStateOf<String?>(null) }
+    var pinnedOnly by remember { mutableStateOf(false) }
+    var clipList by remember { mutableStateOf<List<ClipItem>>(emptyList()) }
+    var clipError by remember { mutableStateOf<String?>(null) }
+    var copiedId by remember { mutableStateOf<String?>(null) }
+
+    fun loadHistory() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val json = app.clipboardHistory(searchQuery, kindFilter, pinnedOnly, 100)
+                ClipItem.parseList(json)
+            }.onSuccess {
+                withContext(Dispatchers.Main) { clipList = it; clipError = null }
+            }.onFailure {
+                withContext(Dispatchers.Main) { clipError = it.message }
+            }
+        }
+    }
+
+    LaunchedEffect(searchQuery, kindFilter, pinnedOnly) {
+        loadHistory()
+    }
+
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            delay(1500)
+            loadHistory()
+        }
+    }
+
+    LazyColumn(
+        modifier.fillMaxSize().statusBarsPadding(),
+        contentPadding = PaddingValues(metrics.large),
+        verticalArrangement = Arrangement.spacedBy(metrics.small * 2)
+    ) {
         item {
-            Text("YOUR DEVICES", style = MaterialTheme.typography.labelLarge, color = muted)
-            Text("Link, without\nthe busywork.", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(14.dp))
+            Text("LINK · CLIPBOARD", style = MaterialTheme.typography.labelLarge, color = muted)
+            Text("Live Clipboard", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(10.dp))
             Surface(color = card, shape = RoundedCornerShape(metrics.surface)) {
-                Row(Modifier.fillMaxWidth().padding(metrics.medium), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(metrics.small * 2)) {
-                    Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = .14f), shape = RoundedCornerShape(18.dp), modifier = Modifier.size(46.dp)) { Box(contentAlignment = Alignment.Center) { Text("↔", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge) } }
-                    Column(Modifier.weight(1f)) {
-                        Text(s?.state?.humanize() ?: "Starting securely", style = MaterialTheme.typography.titleMedium)
-                        Text(s?.name ?: "CrossDeck is loading", style = MaterialTheme.typography.bodyMedium, color = muted)
+                Row(
+                    Modifier.fillMaxWidth().padding(metrics.medium),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(metrics.small * 2)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = .14f),
+                        shape = RoundedCornerShape(18.dp),
+                        modifier = Modifier.size(46.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text("📋", style = MaterialTheme.typography.titleLarge)
+                        }
                     }
-                    Text(if (s?.devices?.any { it.state == "Connected" } == true) "●" else "○", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (s?.devices?.any { it.state == "Connected" } == true) "Sync Active" else "Ready (Offline)",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            s?.devices?.firstOrNull { it.state == "Connected" }?.let { "Connected to ${it.name}" }
+                                ?: "Copies sync when connected to your PC",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = muted
+                        )
+                    }
+                    Text(
+                        if (s?.devices?.any { it.state == "Connected" } == true) "●" else "○",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.titleLarge
+                    )
                 }
             }
         }
-        if (loadError != null) item { MessageCard(loadError, card, muted) }
-        if (s?.error != null) item { MessageCard(s.error, card, muted) }
-        item { Text("YOUR LINK SPACE", style = MaterialTheme.typography.labelLarge, color = muted) }
-        items(listOf("Clipboard" to "Ready when the next milestone adds sync", "Files" to "Private device transfer is coming next", "Phone screen" to "Start a secure session when available")) { (title, description) ->
+
+        // Privacy note
+        item {
+            Surface(
+                color = card.copy(alpha = 0.6f),
+                shape = RoundedCornerShape(metrics.card),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    Modifier.padding(metrics.medium),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(metrics.small)
+                ) {
+                    Text("🛡️", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Sensitive content (passwords, credit cards, private markers) is never synced.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = muted
+                    )
+                }
+            }
+        }
+
+        // Quick text send card
+        item {
             Surface(color = card, shape = RoundedCornerShape(metrics.card)) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = metrics.medium, vertical = metrics.medium), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text(title, style = MaterialTheme.typography.titleMedium); Text(description, style = MaterialTheme.typography.bodySmall, color = muted) }
-                    Text("Soon", style = MaterialTheme.typography.labelMedium, color = muted)
+                Column(
+                    Modifier.fillMaxWidth().padding(metrics.medium),
+                    verticalArrangement = Arrangement.spacedBy(metrics.small)
+                ) {
+                    Text("Quick Send", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = sendText,
+                        onValueChange = { sendText = it },
+                        placeholder = { Text("Type text to sync to PC...") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = false,
+                        maxLines = 3
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        Button(
+                            onClick = {
+                                if (sendText.isNotBlank()) {
+                                    val t = sendText
+                                    sendText = ""
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching { app.clipboardSendText(t) }
+                                        loadHistory()
+                                    }
+                                }
+                            },
+                            enabled = sendText.isNotBlank()
+                        ) {
+                            Text("Send to PC")
+                        }
+                    }
                 }
             }
         }
-        item { Text("Local first · Your trust keys stay on this phone", style = MaterialTheme.typography.labelSmall, color = muted) }
+
+        // Search & Filters
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(metrics.small)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search clipboard history...") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(metrics.small),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    FilterChip(
+                        selected = kindFilter == null && !pinnedOnly,
+                        onClick = { kindFilter = null; pinnedOnly = false },
+                        label = { Text("All") }
+                    )
+                    FilterChip(
+                        selected = kindFilter == "text",
+                        onClick = { kindFilter = if (kindFilter == "text") null else "text" },
+                        label = { Text("Text") }
+                    )
+                    FilterChip(
+                        selected = kindFilter == "link",
+                        onClick = { kindFilter = if (kindFilter == "link") null else "link" },
+                        label = { Text("Link") }
+                    )
+                    FilterChip(
+                        selected = pinnedOnly,
+                        onClick = { pinnedOnly = !pinnedOnly },
+                        label = { Text("📌 Pinned") }
+                    )
+                }
+            }
+        }
+
+        if (clipError != null) {
+            item { MessageCard("Error: $clipError", card, MaterialTheme.colorScheme.error) }
+        }
+
+        if (clipList.isEmpty()) {
+            item {
+                Surface(color = card, shape = RoundedCornerShape(metrics.card)) {
+                    Box(Modifier.fillMaxWidth().padding(metrics.large), contentAlignment = Alignment.Center) {
+                        Text("No clipboard history items found.", color = muted)
+                    }
+                }
+            }
+        }
+
+        items(clipList, key = { it.id }) { item ->
+            Surface(
+                color = card,
+                shape = RoundedCornerShape(metrics.card),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.fillMaxWidth().padding(metrics.medium)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                item.kind.uppercase(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            IconButton(
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching {
+                                            app.command("""{"action":"pin_clipboard","id":"${item.id}","pinned":${!item.pinned}}""")
+                                        }
+                                        loadHistory()
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Text(if (item.pinned) "📌" else "📍", style = MaterialTheme.typography.bodySmall)
+                            }
+                            IconButton(
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching {
+                                            val json = app.clipboardGet(item.id)
+                                            val root = org.json.JSONObject(json)
+                                            val payload = root.optJSONObject("payload")
+                                            val textToCopy = when {
+                                                payload?.has("Text") == true -> payload.getString("Text")
+                                                payload?.has("Link") == true -> payload.getString("Link")
+                                                payload?.has("Html") == true -> {
+                                                    val h = payload.optJSONObject("Html")
+                                                    h?.optString("plain_text")?.takeIf { it.isNotBlank() } ?: h?.optString("html")
+                                                }
+                                                payload?.has("type") == true -> when (payload.getString("type")) {
+                                                    "text", "link" -> payload.optString("data", payload.optString("content"))
+                                                    "html" -> payload.optJSONObject("data")?.optString("plain")
+                                                    else -> null
+                                                }
+                                                else -> root.optString("preview").takeIf { it.isNotBlank() }
+                                            }
+                                            if (textToCopy != null) {
+                                                withContext(Dispatchers.Main) {
+                                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                    cb.setPrimaryClip(ClipData.newPlainText("CrossDeck", textToCopy))
+                                                    copiedId = item.id
+                                                    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Text(if (copiedId == item.id) "✓" else "📋", style = MaterialTheme.typography.bodySmall)
+                            }
+                            IconButton(
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching {
+                                            app.command("""{"action":"delete_clipboard","id":"${item.id}"}""")
+                                        }
+                                        loadHistory()
+                                    }
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Text("✕", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        item.preview,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 4
+                    )
+                }
+            }
+        }
     }
 }
 

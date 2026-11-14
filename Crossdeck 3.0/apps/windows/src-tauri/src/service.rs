@@ -7,12 +7,14 @@ pub struct ServiceState {
     pub ble: Arc<Mutex<Option<platform_windows::BleNudge>>>,
     _network: Option<Arc<platform_windows::NetworkWatcher>>,
     _power: Option<platform_windows::PowerWatcher>,
+    _clipboard: Option<Arc<platform_windows::ClipboardWatcher>>,
 }
+
 impl ServiceState {
     pub fn start(app: &tauri::App) -> Self {
         let ble = Arc::new(Mutex::new(None));
         match start(app) {
-            Ok((client, network)) => {
+            Ok((client, network, clipboard)) => {
                 let slot = ble.clone();
                 let weak = Arc::downgrade(&client);
                 std::thread::spawn(move || {
@@ -42,6 +44,7 @@ impl ServiceState {
                     ble,
                     _network: Some(network),
                     _power: power,
+                    _clipboard: Some(clipboard),
                 }
             }
             Err(error) => Self {
@@ -49,9 +52,11 @@ impl ServiceState {
                 ble,
                 _network: None,
                 _power: None,
+                _clipboard: None,
             },
         }
     }
+
     pub fn command(&self, json: String) -> Result<(), String> {
         self.client
             .as_ref()
@@ -59,6 +64,7 @@ impl ServiceState {
             .command(json)
             .map_err(|e| e.to_string())
     }
+
     pub fn snapshot(&self) -> Result<serde_json::Value, String> {
         let mut value = match &self.client {
             Ok(client) => serde_json::from_str(&client.snapshot()).map_err(|e| e.to_string())?,
@@ -75,6 +81,7 @@ impl ServiceState {
         );
         Ok(value)
     }
+
     pub fn activate_onboarding(&self) {
         if let Ok(client) = &self.client
             && let Ok(value) = serde_json::from_str::<serde_json::Value>(&client.snapshot())
@@ -83,8 +90,71 @@ impl ServiceState {
             let _ = client.command("{\"action\":\"discover\"}".into());
         }
     }
+
+    pub fn clipboard_history(
+        &self,
+        query: String,
+        kind: Option<String>,
+        pinned_only: bool,
+        limit: u32,
+    ) -> Result<String, String> {
+        self.client
+            .as_ref()
+            .map_err(Clone::clone)?
+            .clipboard_history(query, kind, pinned_only, limit)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn clipboard_copy(&self, id: String) -> Result<(), String> {
+        let client = self.client.as_ref().map_err(Clone::clone)?;
+        let json = client.clipboard_get(id).map_err(|e| e.to_string())?;
+        let item: clipboard::ClipboardItem =
+            serde_json::from_str(&json).map_err(|e| e.to_string())?;
+
+        let echo = client.echo_detector();
+        platform_windows::write_clipboard(&item.payload, &echo)
+    }
+
+    pub fn clipboard_pin(&self, id: String, pinned: bool) -> Result<(), String> {
+        let cmd = serde_json::json!({
+            "action": "pin_clipboard",
+            "id": id,
+            "pinned": pinned,
+        });
+        self.command(cmd.to_string())
+    }
+
+    pub fn clipboard_delete(&self, id: String) -> Result<(), String> {
+        let cmd = serde_json::json!({
+            "action": "delete_clipboard",
+            "id": id,
+        });
+        self.command(cmd.to_string())
+    }
+
+    pub fn clipboard_clear(&self, keep_pinned: bool) -> Result<(), String> {
+        let cmd = serde_json::json!({
+            "action": "clear_clipboard",
+            "keep_pinned": keep_pinned,
+        });
+        self.command(cmd.to_string())
+    }
+
+    pub fn clipboard_send_text(&self, text: String) -> Result<(), String> {
+        self.client
+            .as_ref()
+            .map_err(Clone::clone)?
+            .clipboard_send_text(text)
+            .map_err(|e| e.to_string())
+    }
 }
-type Started = (Arc<Client>, Arc<platform_windows::NetworkWatcher>);
+
+type Started = (
+    Arc<Client>,
+    Arc<platform_windows::NetworkWatcher>,
+    Arc<platform_windows::ClipboardWatcher>,
+);
+
 fn start(app: &tauri::App) -> Result<Started, String> {
     let directory = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
@@ -101,6 +171,7 @@ fn start(app: &tauri::App) -> Result<Started, String> {
         key.to_vec(),
     )
     .map_err(|e| e.to_string())?;
+
     let weak_changed = Arc::downgrade(&client);
     let weak_available = Arc::downgrade(&client);
     let weak_targets = Arc::downgrade(&client);
@@ -123,6 +194,25 @@ fn start(app: &tauri::App) -> Result<Started, String> {
             }
         }),
     )?);
+
+    // Incoming remote clipboard -> write to Windows clipboard
+    let echo_detector = client.echo_detector();
+    let echo_detector_remote = echo_detector.clone();
+    client.on_clipboard(Arc::new(move |item| {
+        let _ = platform_windows::write_clipboard(&item.payload, &echo_detector_remote);
+    }));
+
+    // Local Windows clipboard changes -> broadcast to connected devices
+    let weak_clipboard = Arc::downgrade(&client);
+    let clipboard = Arc::new(platform_windows::ClipboardWatcher::start(
+        move |payload| {
+            if let Some(client) = weak_clipboard.upgrade() {
+                let _ = client.broadcast_clipboard(payload);
+            }
+        },
+        echo_detector,
+    )?);
+
     let marker = directory.join("startup-configured");
     if !marker.exists() {
         platform_windows::set_autostart(
@@ -131,5 +221,5 @@ fn start(app: &tauri::App) -> Result<Started, String> {
         )?;
         std::fs::write(marker, b"1").map_err(|e| e.to_string())?;
     }
-    Ok((client, network))
+    Ok((client, network, clipboard))
 }

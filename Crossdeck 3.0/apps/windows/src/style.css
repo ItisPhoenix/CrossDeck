@@ -21,3 +21,31 @@ dialog::backdrop { background: #07101f70; backdrop-filter: blur(4px); }
 .scan-state { color: var(--success); }
 @media(max-width:560px) { .device-row { flex-wrap: wrap; gap: 12px; } .device-info { min-width: 0; flex: 1 1 calc(100% - 52px); } .device-info span { overflow-wrap: anywhere; } .device-state { margin-left: 44px; } .device-row > .primary, .device-row > .revoke { margin-left: auto; } }
 .kicker, .notice.error { color: var(--text); }
+.clip-send-section { margin-bottom: 16px; padding: 16px 20px; border: 1px solid var(--line); border-radius: 15px; background: var(--glass); backdrop-filter: blur(22px) saturate(135%); -webkit-backdrop-filter: blur(22px) saturate(135%); }
+.clip-send-form { display: flex; gap: 10px; }
+.clip-send-form input { flex: 1; padding: 10px 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); color: var(--text); font-size: 13px; }
+.btn-icon { margin-right: 6px; display: inline-flex; align-items: center; }
+.clip-controls { display: flex; justify-content: space-between; align-items: center; gap: 14px; margin-top: 16px; flex-wrap: wrap; }
+.clip-controls .search-input { min-width: 220px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--soft); color: var(--text); font-size: 12px; }
+.clip-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+.clip-pills button { padding: 6px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); color: var(--muted); font-size: 12px; font-weight: 550; display: inline-flex; align-items: center; }
+.clip-pills button.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.clip-grid { display: grid; gap: 10px; margin-top: 16px; border-top: 1px solid var(--line); padding-top: 16px; }
+.clip-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); transition: border-color .15s ease; }
+.clip-row.pinned-row { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+.clip-meta { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.clip-badge { padding: 3px 7px; border-radius: 6px; background: var(--line); color: var(--text); font-size: 10px; font-weight: 700; text-transform: uppercase; }
+.clip-badge.link { color: #2563eb; background: color-mix(in srgb, #2563eb 15%, var(--soft)); }
+.clip-badge.image { color: #7c3aed; background: color-mix(in srgb, #7c3aed 15%, var(--soft)); }
+.clip-badge.files { color: #d97706; background: color-mix(in srgb, #d97706 15%, var(--soft)); }
+.clip-size, .clip-time { color: var(--muted); font-size: 11px; }
+.clip-content { flex: 1 1 auto; min-width: 0; }
+.clip-preview { margin: 0; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clip-row-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.icon-action { padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--muted); display: inline-flex; align-items: center; justify-content: center; }
+.icon-action:hover { color: var(--text); border-color: var(--text); }
+.icon-action.active-pin { color: var(--accent); border-color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.icon-action.delete-action:hover { color: #c4454b; border-color: #c4454b; }
+.copied-badge { font-size: 10px; font-weight: 700; color: #31a878; }
+.privacy-notice { border-color: color-mix(in srgb, var(--accent) 30%, var(--line)); }
+.privacy-icon { display: grid; place-items: center; flex: 0 0 22px; height: 22px; border-radius: 50%; background: var(--accent); color: white; }

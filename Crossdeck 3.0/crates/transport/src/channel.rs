@@ -83,7 +83,9 @@ impl Channel {
                 let (mut send, mut recv) = c.open_bi().await.map_err(|e| e.to_string())?;
                 send.write_all(&bytes).await.map_err(|e| e.to_string())?;
                 send.finish().map_err(|e| e.to_string())?;
-                recv.read_to_end(2048).await.map_err(|e| e.to_string())
+                recv.read_to_end(6 * 1024 * 1024)
+                    .await
+                    .map_err(|e| e.to_string())
             }
             Self::Tcp(c) => c.request(bytes).await,
         }
@@ -92,11 +94,13 @@ impl Channel {
         match self {
             Self::Quic(c) => {
                 let (send, mut recv) = c.accept_bi().await.map_err(|e| e.to_string())?;
-                let bytes =
-                    tokio::time::timeout(std::time::Duration::from_secs(2), recv.read_to_end(2048))
-                        .await
-                        .map_err(|_| "frame read timed out")?
-                        .map_err(|e| e.to_string())?;
+                let bytes = tokio::time::timeout(
+                    std::time::Duration::from_secs(5),
+                    recv.read_to_end(6 * 1024 * 1024),
+                )
+                .await
+                .map_err(|_| "frame read timed out")?
+                .map_err(|e| e.to_string())?;
                 Ok(Request::Quic { bytes, send })
             }
             Self::Tcp(c) => Ok(Request::Tcp(c.accept_request().await?)),

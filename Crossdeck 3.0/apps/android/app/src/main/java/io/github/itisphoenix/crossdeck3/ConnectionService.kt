@@ -76,6 +76,8 @@ class ConnectionService : Service() {
         override fun onScanFailed(errorCode: Int) { scanning = false; nearbyError = "Bluetooth scanning unavailable ($errorCode)"; updateNearbyStatus() }
     }
 
+    @Volatile private var clipPolling = true
+
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
@@ -124,15 +126,100 @@ class ConnectionService : Service() {
                 .setOngoing(true).setCategory(Notification.CATEGORY_SERVICE).build())
         } }
         execute { startNearbyDiscovery() }
+        kotlin.concurrent.thread(name = "crossdeck-clip-poller", isDaemon = true) { pollIncomingClipboard() }
+    }
+
+    private fun pollIncomingClipboard() {
+        while (clipPolling) {
+            try {
+                val app = application as CrossDeckApplication
+                val latest = app.clipboardPollLatest()
+                if (latest != null) {
+                    val root = org.json.JSONObject(latest)
+                    val payload = root.optJSONObject("payload")
+                    val textToCopy: String? = when {
+                        payload?.has("Text") == true -> payload.getString("Text")
+                        payload?.has("Link") == true -> payload.getString("Link")
+                        payload?.has("Html") == true -> {
+                            val h = payload.optJSONObject("Html")
+                            h?.optString("plain_text")?.takeIf { it.isNotBlank() } ?: h?.optString("html")
+                        }
+                        payload?.has("type") == true -> when (payload.getString("type")) {
+                            "text", "link" -> payload.optString("data", payload.optString("content"))
+                            "html" -> payload.optJSONObject("data")?.optString("plain")
+                            else -> null
+                        }
+                        else -> root.optString("preview").takeIf { it.isNotBlank() }
+                    }
+                    if (!textToCopy.isNullOrBlank()) {
+                        android.util.Log.i("CrossDeckClip", "Applied remote clip: $textToCopy")
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            runCatching {
+                                val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                cb.setPrimaryClip(android.content.ClipData.newPlainText("CrossDeck", textToCopy))
+                            }
+                        }
+                    }
+                }
+            } catch (_: Throwable) {}
+            try {
+                Thread.sleep(25)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_REFRESH_NEARBY) execute { startNearbyDiscovery() }
+        when (intent?.action) {
+            ACTION_REFRESH_NEARBY -> execute { startNearbyDiscovery() }
+            ACTION_SEND_CLIPBOARD -> execute {
+                val text = intent.getStringExtra("text")
+                if (!text.isNullOrBlank()) {
+                    val app = application as CrossDeckApplication
+                    android.util.Log.i("CrossDeckClip", "ACTION_SEND_CLIPBOARD text length=${text.length}")
+                    runCatching { app.clipboardSendText(text) }
+                }
+            }
+            ACTION_SYNC_CLIPBOARD -> execute {
+                val app = application as CrossDeckApplication
+                val latest = app.clipboardPollLatest()
+                if (latest != null) {
+                    runCatching {
+                        val root = org.json.JSONObject(latest)
+                        val payload = root.optJSONObject("payload")
+                        val textToCopy: String? = when {
+                            payload?.has("Text") == true -> payload.getString("Text")
+                            payload?.has("Link") == true -> payload.getString("Link")
+                            payload?.has("Html") == true -> {
+                                val h = payload.optJSONObject("Html")
+                                h?.optString("plain_text")?.takeIf { it.isNotBlank() } ?: h?.optString("html")
+                            }
+                            payload?.has("type") == true -> when (payload.getString("type")) {
+                                "text", "link" -> payload.optString("data", payload.optString("content"))
+                                "html" -> payload.optJSONObject("data")?.optString("plain")
+                                else -> null
+                            }
+                            else -> root.optString("preview").takeIf { it.isNotBlank() }
+                        }
+                        if (!textToCopy.isNullOrBlank()) {
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                runCatching {
+                                    val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                    cb.setPrimaryClip(android.content.ClipData.newPlainText("CrossDeck", textToCopy))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         return START_STICKY
     }
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        clipPolling = false
         runCatching { unregisterReceiver(bluetoothStateReceiver) }
         stopNearbyDiscovery()
         callback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
@@ -221,12 +308,22 @@ class ConnectionService : Service() {
             NotificationChannel("connection", "Device connection", NotificationManager.IMPORTANCE_LOW).apply { description = "Keeps trusted-device discovery and reconnect active" })
     }
 
-    private fun notification(): Notification = Notification.Builder(this, "connection")
-        .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-        .setContentTitle(applicationInfo.loadLabel(packageManager))
-        .setContentText("Keeping CrossDeck ready for trusted devices")
-        .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-        .setOngoing(true).setCategory(Notification.CATEGORY_SERVICE).build()
+    private fun notification(): Notification {
+        val syncIntent = Intent(this, ConnectionService::class.java).apply { action = ACTION_SYNC_CLIPBOARD }
+        val syncPending = PendingIntent.getService(this, 1, syncIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val syncAction = Notification.Action.Builder(null, "Sync Clipboard", syncPending).build()
+        return Notification.Builder(this, "connection")
+            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setContentTitle(applicationInfo.loadLabel(packageManager))
+            .setContentText("Keeping CrossDeck ready for trusted devices")
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            .addAction(syncAction)
+            .setOngoing(true).setCategory(Notification.CATEGORY_SERVICE).build()
+    }
 
-    companion object { const val ACTION_REFRESH_NEARBY = "io.github.itisphoenix.crossdeck3.REFRESH_NEARBY" }
+    companion object {
+        const val ACTION_REFRESH_NEARBY = "io.github.itisphoenix.crossdeck3.REFRESH_NEARBY"
+        const val ACTION_SYNC_CLIPBOARD = "io.github.itisphoenix.crossdeck3.SYNC_CLIPBOARD"
+        const val ACTION_SEND_CLIPBOARD = "io.github.itisphoenix.crossdeck3.SEND_CLIPBOARD"
+    }
 }

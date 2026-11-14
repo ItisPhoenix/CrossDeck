@@ -29,6 +29,11 @@ class CrossDeckApplication : Application() {
     fun command(json: String) = synchronized(lock) { client().command(json) }
     fun networkChanged() = synchronized(lock) { client?.networkChanged() }
     fun networkAvailable() = synchronized(lock) { client?.networkAvailable() }
+    fun clipboardSendText(text: String) = synchronized(lock) { client().clipboardSendText(text) }
+    fun clipboardHistory(query: String, kindStr: String?, pinnedOnly: Boolean, limit: Long): String =
+        synchronized(lock) { client().clipboardHistory(query, kindStr, pinnedOnly, limit.toUInt()) }
+    fun clipboardGet(id: String): String = synchronized(lock) { client().clipboardGet(id) }
+    fun clipboardPollLatest(): String? = synchronized(lock) { client?.clipboardPollLatest() }
     fun nearbyStatus() = nearbyStatus
     fun setNearbyStatus(status: String) { nearbyStatus = status }
     fun shutdown() = synchronized(lock) { client?.shutdown(); client = null }

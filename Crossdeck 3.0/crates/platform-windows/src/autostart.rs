@@ -44,8 +44,25 @@ pub fn set_autostart(enabled: bool, executable: &Path) -> Result<(), String> {
             KEY_WRITE,
         )
         .map_err(|error| format!("create autostart registry key failed: {error}"))?;
-        set_value(key.0, w!("CrossDeck3"), &value)
+        set_value(key.0, w!("CrossDeck3"), &value)?;
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let startup_dir = std::path::PathBuf::from(appdata)
+                .join(r"Microsoft\Windows\Start Menu\Programs\Startup");
+            if startup_dir.is_dir() {
+                let startup_file = startup_dir.join("CrossDeck3.cmd");
+                let content = format!("@start \"\" \"{}\" --background\r\n", executable.display());
+                let _ = std::fs::write(startup_file, content);
+            }
+        }
+        Ok(())
     } else {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let startup_file = std::path::PathBuf::from(appdata)
+                .join(r"Microsoft\Windows\Start Menu\Programs\Startup\CrossDeck3.cmd");
+            if startup_file.exists() {
+                let _ = std::fs::remove_file(startup_file);
+            }
+        }
         let key = match open_key(
             w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
             KEY_WRITE,
@@ -78,17 +95,26 @@ pub fn set_autostart(_enabled: bool, _executable: &Path) -> Result<(), String> {
 #[cfg(windows)]
 pub fn autostart_enabled() -> Result<bool, String> {
     use windows::{Win32::System::Registry::*, core::w};
-    let key = match open_key(
+    let registry_enabled = match open_key(
         w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
         KEY_READ,
     ) {
-        Ok(key) => key,
-        Err(error) if error == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.0 => {
-            return Ok(false);
-        }
+        Ok(key) => read_value(key.0, w!("CrossDeck3"))
+            .map(|value| value.is_some_and(|value| !value.is_empty()))?,
+        Err(error) if error == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND.0 => false,
         Err(error) => return Err(format!("open autostart registry key failed: {error}")),
     };
-    read_value(key.0, w!("CrossDeck3")).map(|value| value.is_some_and(|value| !value.is_empty()))
+    if registry_enabled {
+        return Ok(true);
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let startup_file = std::path::PathBuf::from(appdata)
+            .join(r"Microsoft\Windows\Start Menu\Programs\Startup\CrossDeck3.cmd");
+        if startup_file.is_file() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(not(windows))]

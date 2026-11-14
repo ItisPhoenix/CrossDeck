@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
-pub const MAX_FRAME: usize = 2048;
+pub const MAX_FRAME: usize = 6 * 1024 * 1024;
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Message {
     Hello {
@@ -14,6 +15,9 @@ pub enum Message {
     Heartbeat,
     Revoked,
     Ack,
+    Clipboard {
+        item: clipboard::ClipboardItem,
+    },
 }
 pub fn encode(message: &Message) -> Result<Vec<u8>, String> {
     let mut result = vec![1];
@@ -50,7 +54,7 @@ pub async fn request(
     connection: &transport::Channel,
     message: &Message,
 ) -> Result<Message, String> {
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
         decode(&connection.request(encode(message)?).await?)
     })
     .await

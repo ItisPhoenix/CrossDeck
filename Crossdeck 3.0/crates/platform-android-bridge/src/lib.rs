@@ -69,10 +69,76 @@ impl Client {
     pub fn shutdown(&self) {
         self.engine.shutdown();
     }
+    pub fn clipboard_send_text(&self, text: String) -> Result<(), BridgeError> {
+        let _entered = self.runtime.enter();
+        let payload = clipboard::ClipboardPayload::Text(text);
+        self.runtime
+            .block_on(self.engine.broadcast_clipboard(payload))
+            .map(|_| ())
+            .map_err(|e| BridgeError::Failure { detail: e })
+    }
+    pub fn clipboard_history(
+        &self,
+        query: String,
+        kind_str: Option<String>,
+        pinned_only: bool,
+        limit: u32,
+    ) -> Result<String, BridgeError> {
+        let kind_filter = kind_str.and_then(|k| match k.as_str() {
+            "text" => Some(clipboard::ClipboardKind::Text),
+            "html" => Some(clipboard::ClipboardKind::Html),
+            "link" => Some(clipboard::ClipboardKind::Link),
+            "image" => Some(clipboard::ClipboardKind::Image),
+            "files" => Some(clipboard::ClipboardKind::Files),
+            _ => None,
+        });
+        let summaries = self
+            .engine
+            .clipboard_store
+            .search(&query, kind_filter, pinned_only, limit as usize)
+            .map_err(|e| BridgeError::Failure { detail: e })?;
+        serde_json::to_string(&summaries).map_err(|e| BridgeError::Failure {
+            detail: e.to_string(),
+        })
+    }
+    pub fn clipboard_get(&self, id: String) -> Result<String, BridgeError> {
+        let item = self
+            .engine
+            .clipboard_store
+            .get_item(&id)
+            .map_err(|e| BridgeError::Failure { detail: e })?
+            .ok_or_else(|| BridgeError::Failure {
+                detail: "clipboard item not found".into(),
+            })?;
+        serde_json::to_string(&item).map_err(|e| BridgeError::Failure {
+            detail: e.to_string(),
+        })
+    }
+    pub fn clipboard_poll_latest(&self) -> Option<String> {
+        let item = self.engine.poll_latest_remote_clipboard()?;
+        serde_json::to_string(&item).ok()
+    }
 }
 
 impl Client {
     pub fn known_peer_addresses(&self) -> Vec<std::net::SocketAddr> {
         self.engine.known_peer_addresses()
+    }
+    pub fn broadcast_clipboard(
+        &self,
+        payload: clipboard::ClipboardPayload,
+    ) -> Result<clipboard::ClipboardItem, String> {
+        let _entered = self.runtime.enter();
+        self.runtime
+            .block_on(self.engine.broadcast_clipboard(payload))
+    }
+    pub fn clipboard_store(&self) -> Arc<clipboard::ClipboardStore> {
+        self.engine.clipboard_store()
+    }
+    pub fn echo_detector(&self) -> Arc<std::sync::Mutex<clipboard::EchoDetector>> {
+        self.engine.echo_detector()
+    }
+    pub fn on_clipboard(&self, callback: Arc<dyn Fn(clipboard::ClipboardItem) + Send + Sync>) {
+        self.engine.on_clipboard(callback);
     }
 }

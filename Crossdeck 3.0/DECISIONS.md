@@ -145,3 +145,34 @@ Physical machine reboot executed and verified (boot 22:20:44 local, logon 22:22:
 Windows Shell Event Log (`Microsoft-Windows-Shell-Core/Operational`, RecordId 230382) records that at 22:22:58 Explorer PID 11324 started enumerating `Run`, launched `SecurityHealthSystray.exe`, then `RtkAudUService64.exe` at 22:23:30, and terminated prematurely before finishing HKLM Run. The replacement `explorer.exe` (PID 25688) only enumerated `RunOnce` at 22:23:59, skipping HKCU Run for all user startup applications on this logon.
 Verified registered `CrossDeck3` Run command line (`"D:\crossdeck\crossdeck 3.0\apps\windows\src-tauri\target\release\crossdeck-windows.exe" --background`): when executed, established authenticated connection to Moto g85 in 1269 ms core elapsed time with 0 app taps, verifying DPAPI master key unwrapping, SQLite encrypted trust persistence, and mutual-TLS QUIC session restore. Post-reboot 20-sample release binary restart series re-benchmarked: 20/20 trials connected with 0 taps, p95 1472 ms (max 2743 ms), passing the under-2s reconnect target.
 
+## 2026-11-14: M2 Clipboard synchronization architecture & performance
+
+### Postcard binary serialization for encrypted SQLite clipboard store
+- Evaluated JSON vs postcard for encrypted SQLite blob storage (`history.rs`). Switched to `postcard::to_allocvec` for payload encryption plaintext serialization.
+- Eliminates JSON serialization/deserialization overhead and float/character escaping on large binary objects (such as 5 MB PNG/BMP images and binary file buffers).
+- Enum representation rule: `postcard` does not support internally or adjacently tagged serde enums (`#[serde(tag = "...")]`). Reverted `ClipboardPayload` to default external tagging (variant index varint + payload), enabling native postcard serialization without error.
+
+### Top-level invisible window for Win32 clipboard format listener
+- Passing `Some(HWND_MESSAGE)` to `CreateWindowExW` creates a Win32 message-only window. Official Win32 API documentation notes message-only windows do not receive `WM_CLIPBOARDUPDATE` from `AddClipboardFormatListener`.
+- Fixed by passing `None` as the parent window handle, creating an invisible top-level message window. This reliably receives all OS clipboard update events without requiring focus or showing a taskbar item.
+
+### Echo suppression and deduplication
+- Implemented `EchoDetector` with LRU bounded capacity (default 10,000 items) and timestamp tracking.
+- Fixed a double-counting bug where `ClipboardWatcher` called `detector.record_seen` immediately prior to `broadcast_clipboard`, causing `Engine::broadcast_clipboard`'s internal echo check to reject the outgoing payload as an echo loop. Removing the premature record in `ClipboardWatcher` resolved the issue while maintaining echo loop immunity.
+
+### Android background clipboard restriction handling
+- Android 10+ (API 29+) restricts background clipboard access (`ClipboardManager.getPrimaryClip()` / `setPrimaryClip()`) to the default input method editor (IME) or the currently focused app.
+- Tier-1 (Play Store compliant, default): Connected-device Foreground Service (FGS) receives clipboard packets from PC and stages them into Android memory + notifications/Quick Settings tile / singleTop activity launch for one-tap/foreground access.
+- Tier-2 (Power user): Documented optional Shizuku / privileged ADB permission grant (`appops set io.github.itisphoenix.crossdeck3 SYSTEM_ALERT_WINDOW allow` / `READ_CLIPBOARD`) for headless background sync where desired, while preserving Google Play Store compliance by default.
+
+### QUIC stream buffer sizing for high-throughput media/images
+- Quinn default 512 KiB receive windows caused heavy flow-control throttling on large payloads.
+- Expanded `stream_receive_window` to 8 MiB and `receive_window` / `send_window` to 16 MiB.
+- Transferred 5 MB image in 182.8 ms (well under the 300 ms target), compared to 6.8 s prior to buffer tuning.
+
+### Ephemeral port selection & Windows UDP exclusion ranges
+- On Windows, Hyper-V and WSL reserve several dynamic UDP port ranges (`netsh interface ipv4 show excludedportrange protocol=udp`).
+- When `Engine::start` with `port == 0` bound TCP first and reused the TCP ephemeral port for QUIC UDP, binding frequently failed with OS error 10013 (`WSAEACCES`).
+- Updated `Engine::start` with an ephemeral port probe loop that tests UDP binding first to ensure the OS allocates a non-excluded port before binding TCP and Quinn.
+
+

@@ -14,6 +14,8 @@ pub use ble::{BleNudge, SERVICE_UUID_TEXT};
 mod instance;
 #[cfg(windows)]
 pub use instance::SingleInstance;
+pub mod clipboard;
+pub use clipboard::{ClipboardWatcher, write_clipboard};
 
 #[cfg(windows)]
 pub fn load_or_create_key(path: &Path) -> Result<[u8; 32], String> {

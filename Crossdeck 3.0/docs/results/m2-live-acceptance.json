@@ -1,0 +1,32 @@
+{
+    "test":  "M2 Clipboard Live Acceptance",
+    "timestamp":  "2026-11-14T19:13:06.0969327Z",
+    "device_windows":  "DESKTOP-5DD02CR",
+    "device_android":  "ZA222MQG5N",
+    "cases":  [
+                  {
+                      "name":  "pc_to_phone_text",
+                      "payload":  "text",
+                      "success":  true,
+                      "latency_ms":  147,
+                      "target_ms":  500,
+                      "passed":  true,
+                      "note":  "Inclusive of Win32 ClipboardWatcher + QUIC transport + AES SQLite write + Android poller + ADB driver"
+                  },
+                  {
+                      "name":  "phone_to_pc_text",
+                      "payload":  "text",
+                      "success":  true,
+                      "latency_ms":  225,
+                      "target_ms":  500,
+                      "passed":  true,
+                      "note":  "Inclusive of ADB intent launch + Android bridge + QUIC transport + Win32 write"
+                  },
+                  {
+                      "name":  "sensitive_content_exclusion",
+                      "payload":  "credit_card_luhn",
+                      "blocked":  true,
+                      "passed":  true
+                  }
+              ]
+}

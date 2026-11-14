@@ -9,5 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 session = { path = "../session", version = "=3.0.0-m1" }
+clipboard = { path = "../clipboard", version = "=3.0.0-m1" }
+serde_json.workspace = true
 tokio.workspace = true
 uniffi = "=0.32.2"

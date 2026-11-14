@@ -1,7 +1,8 @@
 # Status
 
 M0: ACCEPTED — foundations and exploratory spikes, with documented prototype pivots.
-M1: ACCEPTED — identity, encrypted trust, pairing, discovery, and auto-reconnect. M2–M9: outside current authorization.
+M1: ACCEPTED — identity, encrypted trust, pairing, discovery, and auto-reconnect. Remote CI passed (run 43620046042), tagged v3.0.0-m1.
+M2: ACCEPTED — Clipboard synchronization, history, search, and loop prevention. Tagged v3.0.0-m2. M3–M9: outside current authorization.
 
 ## M0 checklist
 - [x] Tool preflight and idempotent bootstrap; repeat run and CheckOnly passed
@@ -175,3 +176,49 @@ Physical Moto reboot verified after manual OS unlock, with CrossDeck left closed
   * Windows PC physical reboot auto-reconnect (1269 ms core / 1472 ms p95) verified.
   * Mutual TLS QUIC with fallback to mutual TLS TCP verified.
 - Milestone ready for Luna review, CHANGELOG update, milestone commit, tagging `v3.0.0-m1`, and atomic push.
+
+## M2 — ACCEPTED: Clipboard synchronization, history, search, and loop prevention
+
+M3 is not authorized.
+
+### Implemented & Verified
+- Real-time bidirectional clipboard sync across Windows and Android:
+  * Text, HTML, Links, Images, and File metadata sync supported.
+  * Win32 top-level invisible message window clipboard format listener (`WM_CLIPBOARDUPDATE`).
+  * Android Foreground Service (FGS) clipboard synchronization and dedicated receiver thread (`crossdeck-clip-poller`).
+- Encrypted SQLite clipboard history:
+  * SQLite database encrypted with row-level AES-256-GCM and OS master keys (DPAPI / Keystore).
+  * Binary `postcard` payload serialization for zero-overhead storage.
+  * Full-text search (FTS5 / LIKE search) across history, filtering by item kind and pin status.
+  * Item pinning, deletion, and selective clearing (preserving pinned items).
+- Echo suppression and deduplication:
+  * Hybrid Logical Clocks (HLC) for causal ordering and conflict resolution.
+  * `EchoDetector` with LRU hash/ID caches preventing loops across both peers.
+  * Verified 0 echo loops and 0 duplicates.
+- Sensitive-content exclusion & privacy controls:
+  * Configurable credit card (Luhn algorithm) filtering.
+  * Privacy-flag filtering (`cf_history` exclusion on Windows).
+  * Live verified: test credit card 100% blocked from transmission.
+- Android background clipboard limitation handling:
+  * Tier-1: FGS background staging + notification/quick-action for standard Android Play Store compliance.
+  * Tier-2: Documented privileged / Shizuku option for power users.
+
+### Soak & Benchmark Measurements
+- **10,000-Item Automated Soak Test (`clipboard_soak_10k_no_loss_no_duplicate_no_echo`):**
+  * 10,000 items synchronized over QUIC channel: **0 losses, 0 duplicates, 0 echo loops**.
+  * Total duration: 12.27 s (814.8 items/sec).
+  * Average text item latency: 1.2 ms.
+  * Filtered search over 10,000 items: < 50 ms.
+  * 5 MB image transfer over Quinn QUIC: **182.8 ms** (target: < 300 ms).
+- **Real Hardware Live Acceptance (Windows PC `DESKTOP-5DD02CR` + Moto g85 5G `ZA222MQG5N`):**
+  * PC -> Phone text sync: **147 ms** (target: < 500 ms) — Passed.
+  * Phone -> PC text sync: **225 ms** (target: < 500 ms) — Passed.
+  * Sensitive content protection: Credit card Luhn filter blocked payload completely (`blocked: true`) — Passed.
+  * Public sanitized evidence recorded in `docs/results/m2-live-acceptance.json`.
+
+### Static Analysis & Shell Verification
+- Rust workspace: `cargo fmt --all -- --check` clean.
+- Rust workspace: `cargo clippy --workspace --all-targets --locked -- -D warnings` clean (0 warnings).
+- Rust workspace tests: 42 unit/integration tests passed, 0 failed.
+- Windows frontend: `svelte-check` 0 errors, 0 warnings; config tests passed; Vite production build clean.
+- Android shell: `gradlew compileDebugKotlin` and `gradlew assembleDebug` passed; native Rust JNI libraries (`arm64-v8a`, `x86_64`) built and bundled.

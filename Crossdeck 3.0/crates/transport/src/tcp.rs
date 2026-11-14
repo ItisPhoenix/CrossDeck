@@ -20,12 +20,12 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 pub const PORT: u16 = 45455;
-const MAX_PAYLOAD: usize = 2048;
+const MAX_PAYLOAD: usize = 6 * 1024 * 1024;
 const MAX_FRAME: usize = MAX_PAYLOAD + 9;
 const MAX_PENDING: usize = 8;
 const HEARTBEAT: Duration = Duration::from_millis(250);
 const IDLE_TIMEOUT: Duration = Duration::from_millis(1200);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
 
 const REQUEST: u8 = 1;
@@ -222,7 +222,7 @@ impl TcpConnection {
 
     pub async fn request(&self, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
         if bytes.len() > MAX_PAYLOAD {
-            return Err("TCP request exceeds 2048-byte frame limit".into());
+            return Err("TCP request exceeds frame limit".into());
         }
         if self.is_closed() {
             return Err("TCP connection is closed".into());

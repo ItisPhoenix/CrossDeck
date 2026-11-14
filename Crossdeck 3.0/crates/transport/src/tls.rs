@@ -128,12 +128,15 @@ fn tuning() -> Result<Arc<quinn::TransportConfig>, String> {
     let mut config = quinn::TransportConfig::default();
     config.keep_alive_interval(Some(Duration::from_millis(250)));
     config.max_idle_timeout(Some(
-        Duration::from_millis(1200)
+        Duration::from_millis(2000)
             .try_into()
             .map_err(|e: quinn::VarIntBoundsExceeded| e.to_string())?,
     ));
     config.max_concurrent_bidi_streams(8u32.into());
     config.max_concurrent_uni_streams(0u32.into());
+    config.stream_receive_window(quinn::VarInt::from_u32(8 * 1024 * 1024));
+    config.receive_window(quinn::VarInt::from_u32(16 * 1024 * 1024));
+    config.send_window(16 * 1024 * 1024);
     Ok(Arc::new(config))
 }
 pub fn endpoint(

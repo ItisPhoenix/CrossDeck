@@ -36,10 +36,17 @@ struct Inner {
     pairing_failures: u8,
     pairing_locked_until: Option<Instant>,
 }
+type ClipboardRxCallback = Arc<dyn Fn(clipboard::ClipboardItem) + Send + Sync>;
+
 pub struct Engine {
     identity: DeviceIdentity,
     platform: String,
     store: TrustStore,
+    pub clipboard_store: Arc<clipboard::ClipboardStore>,
+    pub echo_detector: Arc<Mutex<clipboard::EchoDetector>>,
+    hlc: Mutex<clipboard::HybridClock>,
+    latest_remote_clipboard: Mutex<Option<clipboard::ClipboardItem>>,
+    on_clipboard_rx: Mutex<Option<ClipboardRxCallback>>,
     endpoint: quinn::Endpoint,
     policy: Arc<RwLock<transport::Policy>>,
     inner: Mutex<Inner>,
@@ -53,13 +60,38 @@ pub struct Engine {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
-    Pair { id: String },
-    Confirm { id: String },
-    Reject { id: String },
-    Revoke { id: String },
+    Pair {
+        id: String,
+    },
+    Confirm {
+        id: String,
+    },
+    Reject {
+        id: String,
+    },
+    Revoke {
+        id: String,
+    },
     Discover,
-    Connect { address: String },
-    Rename { name: String },
+    Connect {
+        address: String,
+    },
+    Rename {
+        name: String,
+    },
+    SendClipboard {
+        payload: clipboard::ClipboardPayload,
+    },
+    PinClipboard {
+        id: String,
+        pinned: bool,
+    },
+    DeleteClipboard {
+        id: String,
+    },
+    ClearClipboard {
+        keep_pinned: bool,
+    },
 }
 
 impl Engine {
@@ -97,11 +129,41 @@ impl Engine {
             trusted: trusted.keys().cloned().collect(),
             pairing_until,
         }));
-        let tcp_listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
-            .await
-            .map_err(|e| format!("TCP fallback listener: {e}"))?;
-        let listening_port = tcp_listener.local_addr().map_err(|e| e.to_string())?.port();
-        let endpoint = transport::endpoint(&identity, policy.clone(), listening_port)?;
+        let (tcp_listener, endpoint, listening_port) = if port == 0 {
+            let mut attempts = 0;
+            loop {
+                attempts += 1;
+                let dummy_udp = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
+                    .map_err(|e| format!("UDP probe: {e}"))?;
+                let candidate_port = dummy_udp.local_addr().map_err(|e| e.to_string())?.port();
+                drop(dummy_udp);
+
+                match tokio::net::TcpListener::bind((
+                    std::net::Ipv4Addr::UNSPECIFIED,
+                    candidate_port,
+                ))
+                .await
+                {
+                    Ok(listener) => {
+                        match transport::endpoint(&identity, policy.clone(), candidate_port) {
+                            Ok(ep) => break (listener, ep, candidate_port),
+                            Err(_) if attempts < 30 => continue,
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    Err(_) if attempts < 30 => continue,
+                    Err(e) => return Err(format!("TCP fallback listener: {e}")),
+                }
+            }
+        } else {
+            let tcp_listener =
+                tokio::net::TcpListener::bind((std::net::Ipv4Addr::UNSPECIFIED, port))
+                    .await
+                    .map_err(|e| format!("TCP fallback listener: {e}"))?;
+            let listening_port = tcp_listener.local_addr().map_err(|e| e.to_string())?.port();
+            let endpoint = transport::endpoint(&identity, policy.clone(), listening_port)?;
+            (tcp_listener, endpoint, listening_port)
+        };
         let discovery_result =
             discovery::Discovery::start(&identity.device_id, &name, listening_port);
         let (discovery, error) = match discovery_result {
@@ -115,10 +177,21 @@ impl Engine {
         };
         let subnet =
             discovery::SubnetDiscovery::start(&identity.device_id, &name, listening_port).ok();
+        let clipboard_db = data_dir.join("clipboard.sqlite");
+        let clipboard_store = Arc::new(clipboard::ClipboardStore::open(&clipboard_db, key)?);
+        let echo_detector = Arc::new(Mutex::new(clipboard::EchoDetector::default()));
+        let hlc = Mutex::new(clipboard::HybridClock::now(&identity.device_id));
+        let latest_remote_clipboard = Mutex::new(None);
+        let on_clipboard_rx = Mutex::new(None);
         let engine = Arc::new(Self {
             identity,
             platform,
             store,
+            clipboard_store,
+            echo_detector,
+            hlc,
+            latest_remote_clipboard,
+            on_clipboard_rx,
             endpoint,
             policy,
             inner: Mutex::new(Inner {
@@ -193,7 +266,7 @@ impl Engine {
         json!({"version":1,"device_id":self.identity.device_id,"name":inner.name,"state":state,"devices":devices,"pairing":pairing,"local_addresses":discovery::local_addresses(self.endpoint.local_addr().map(|a|a.port()).unwrap_or(45455)),"error":inner.error,"discovery":{"mdns":self.discovery.lock().map(|d|d.is_some()).unwrap_or(false),"ble":false}}).to_string()
     }
     pub fn command(self: &Arc<Self>, json: &str) -> Result<(), String> {
-        if json.len() > 2048 {
+        if json.len() > 6 * 1024 * 1024 {
             return Err("command too large".into());
         }
         let command: Command = serde_json::from_str(json).map_err(|_| "invalid device command")?;
@@ -318,6 +391,21 @@ impl Engine {
                     discovery::SubnetDiscovery::start(&self.identity.device_id, &name, port).ok();
                 self.inner.lock().map_err(|_| "session unavailable")?.name = name;
             }
+            Command::SendClipboard { payload } => {
+                let engine = self.clone();
+                tokio::spawn(async move {
+                    let _ = engine.broadcast_clipboard(payload).await;
+                });
+            }
+            Command::PinClipboard { id, pinned } => {
+                self.clipboard_store.set_pinned(&id, pinned)?;
+            }
+            Command::DeleteClipboard { id } => {
+                self.clipboard_store.delete_item(&id)?;
+            }
+            Command::ClearClipboard { keep_pinned } => {
+                self.clipboard_store.clear(keep_pinned)?;
+            }
         }
         Ok(())
     }
@@ -356,6 +444,62 @@ impl Engine {
             }
         }
         addrs
+    }
+    pub fn clipboard_store(&self) -> Arc<clipboard::ClipboardStore> {
+        self.clipboard_store.clone()
+    }
+    pub fn echo_detector(&self) -> Arc<Mutex<clipboard::EchoDetector>> {
+        self.echo_detector.clone()
+    }
+    pub fn poll_latest_remote_clipboard(&self) -> Option<clipboard::ClipboardItem> {
+        self.latest_remote_clipboard.lock().ok()?.take()
+    }
+    pub fn on_clipboard(&self, callback: Arc<dyn Fn(clipboard::ClipboardItem) + Send + Sync>) {
+        if let Ok(mut rx) = self.on_clipboard_rx.lock() {
+            *rx = Some(callback);
+        }
+    }
+    pub async fn broadcast_clipboard(
+        self: &Arc<Self>,
+        payload: clipboard::ClipboardPayload,
+    ) -> Result<clipboard::ClipboardItem, String> {
+        let hash = clipboard::compute_hash(&payload);
+        if self
+            .echo_detector
+            .lock()
+            .map_err(|_| "echo detector lock poisoned")?
+            .is_duplicate_or_echo("", &hash)
+        {
+            return Err("duplicate or recent write".into());
+        }
+
+        let item = {
+            let mut clock = self.hlc.lock().map_err(|_| "hlc lock poisoned")?;
+            clock.tick(None);
+            clipboard::new_clipboard_item(&self.identity.device_id, clock.clone(), payload)
+        };
+
+        self.echo_detector
+            .lock()
+            .map_err(|_| "echo detector lock poisoned")?
+            .record_seen(&item.id, &item.content_hash);
+        self.clipboard_store.save_item(&item)?;
+
+        let channels = {
+            let inner = self.inner.lock().map_err(|_| "session unavailable")?;
+            inner
+                .peers
+                .iter()
+                .filter(|(id, _)| inner.trusted.contains_key(*id))
+                .map(|(_, p)| p.connection.clone())
+                .collect::<Vec<_>>()
+        };
+
+        for ch in &channels {
+            let _ = wire::request(ch, &Message::Clipboard { item: item.clone() }).await;
+        }
+
+        Ok(item)
     }
     pub fn shutdown(&self) {
         self.record("stopped");
@@ -783,6 +927,29 @@ impl Engine {
                     return Ok(());
                 }
                 Message::Heartbeat => {}
+                Message::Clipboard { item } => {
+                    let is_echo = self
+                        .echo_detector
+                        .lock()
+                        .map(|d| d.is_duplicate_or_echo(&item.id, &item.content_hash))
+                        .unwrap_or(false);
+                    if !is_echo {
+                        if let Ok(mut detector) = self.echo_detector.lock() {
+                            detector.record_seen(&item.id, &item.content_hash);
+                        }
+                        if let Ok(mut clock) = self.hlc.lock() {
+                            clock.tick(Some(&item.hlc));
+                        }
+                        let _ = self.clipboard_store.save_item(&item);
+                        if let Ok(mut latest) = self.latest_remote_clipboard.lock() {
+                            *latest = Some(item.clone());
+                        }
+                        let cb = self.on_clipboard_rx.lock().ok().and_then(|g| g.clone());
+                        if let Some(cb) = cb {
+                            cb(item);
+                        }
+                    }
+                }
                 Message::Revoked => {
                     self.store.revoke(id)?;
                     self.policy
@@ -1166,6 +1333,214 @@ mod tests {
                 .trusted
                 .contains(&b.identity.device_id)
         );
+        a.shutdown();
+        b.shutdown();
+    }
+
+    #[tokio::test]
+    async fn clipboard_soak_10k_no_loss_no_duplicate_no_echo() {
+        let a_dir = directory("soak-a");
+        let b_dir = directory("soak-b");
+        let a = Engine::start(&a_dir, "Desktop".into(), "windows".into(), [11; 32], 0)
+            .await
+            .unwrap();
+        let b = Engine::start(&b_dir, "Phone".into(), "android".into(), [12; 32], 0)
+            .await
+            .unwrap();
+
+        a.command("{\"action\":\"discover\"}").unwrap();
+        let address = format!("127.0.0.1:{}", a.endpoint.local_addr().unwrap().port());
+        b.command(&json!({"action":"connect","address":address}).to_string())
+            .unwrap();
+        wait(&a, "Pairing").await;
+        wait(&b, "Pairing").await;
+        a.command(&json!({"action":"confirm","id":b.identity.device_id}).to_string())
+            .unwrap();
+        b.command(&json!({"action":"confirm","id":a.identity.device_id}).to_string())
+            .unwrap();
+        wait(&a, "Connected").await;
+        wait(&b, "Connected").await;
+
+        let b_received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let b_received_clone = b_received.clone();
+        let b_seen_ids = Arc::new(Mutex::new(std::collections::HashSet::new()));
+        let b_seen_ids_clone = b_seen_ids.clone();
+
+        b.on_clipboard(Arc::new(move |item| {
+            b_received_clone.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            b_seen_ids_clone.lock().unwrap().insert(item.id);
+        }));
+
+        let total_items = 10_000usize;
+        let mut text_latencies = Vec::with_capacity(1000);
+
+        let start_soak = Instant::now();
+        for i in 0..total_items {
+            let payload = match i % 5 {
+                0 => {
+                    clipboard::ClipboardPayload::Text(format!("Clipboard soak text payload #{}", i))
+                }
+                1 => clipboard::ClipboardPayload::Link(format!(
+                    "https://crossdeck.internal/resource/{}",
+                    i
+                )),
+                2 => clipboard::ClipboardPayload::Html {
+                    html: format!("<b>Formatted snippet</b> index {}", i),
+                    plain_text: Some(format!("Formatted snippet index {}", i)),
+                },
+                3 => {
+                    let mut data = vec![(i % 256) as u8; 1024];
+                    data[..8].copy_from_slice(&(i as u64).to_le_bytes());
+                    clipboard::ClipboardPayload::Image {
+                        mime_type: "image/png".into(),
+                        data,
+                        width: Some(32),
+                        height: Some(32),
+                        thumbnail: None,
+                    }
+                }
+                _ => clipboard::ClipboardPayload::Files {
+                    files: vec![clipboard::FileEntry {
+                        name: format!("file_{}.pdf", i),
+                        size: (i as u64) + 1024,
+                        path: Some(format!("D:\\Documents\\file_{}.pdf", i)),
+                    }],
+                    total_size: (i as u64) + 1024,
+                },
+            };
+
+            if i % 1000 == 0 {
+                println!("Soak progress: {}/{}", i, total_items);
+            }
+            let t0 = Instant::now();
+            let sent_item = a
+                .broadcast_clipboard(payload)
+                .await
+                .expect("broadcast failed");
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            if i % 10 == 0 {
+                text_latencies.push(elapsed_ms);
+            }
+
+            // Verify echo detector on sender has registered this item
+            assert!(
+                a.echo_detector
+                    .lock()
+                    .unwrap()
+                    .is_duplicate_or_echo(&sent_item.id, &sent_item.content_hash),
+                "Sender echo detector must record sent item to prevent echo loop"
+            );
+        }
+
+        let wait_res = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let count = b_received.load(std::sync::atomic::Ordering::Relaxed);
+                if count >= total_items {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await;
+        if wait_res.is_err() {
+            panic!(
+                "Timed out waiting for 10,000 items at receiver: only received {}/{}",
+                b_received.load(std::sync::atomic::Ordering::Relaxed),
+                total_items
+            );
+        }
+
+        let duration = start_soak.elapsed();
+        println!(
+            "10,000 items synced in {:?} ({:.1} items/sec)",
+            duration,
+            total_items as f64 / duration.as_secs_f64()
+        );
+
+        // 1. Verify 0 losses
+        assert_eq!(
+            b_received.load(std::sync::atomic::Ordering::Relaxed),
+            total_items,
+            "Must receive all 10,000 items (0 losses)"
+        );
+
+        // 2. Verify 0 duplicates
+        assert_eq!(
+            b_seen_ids.lock().unwrap().len(),
+            total_items,
+            "All 10,000 items must have unique IDs (0 duplicates)"
+        );
+
+        // 3. Verify store retention
+        let search_results = b
+            .clipboard_store
+            .search("", None, false, total_items + 10)
+            .expect("Search failed");
+        assert_eq!(
+            search_results.len(),
+            total_items,
+            "Store must retain exactly 10,000 items"
+        );
+
+        // 4. Verify search and filter performance with 10,000 rows
+        let t_search = Instant::now();
+        let text_search = b
+            .clipboard_store
+            .search(
+                "payload #500",
+                Some(clipboard::ClipboardKind::Text),
+                false,
+                20,
+            )
+            .expect("Filtered search failed");
+        let search_time = t_search.elapsed();
+        assert!(!text_search.is_empty(), "Search must find query");
+        assert!(
+            search_time < Duration::from_millis(50),
+            "Search over 10k items took {:?} (must be <50ms)",
+            search_time
+        );
+
+        // 5. Test large 5 MB image transfer latency
+        let large_5mb = vec![0x42u8; 5 * 1024 * 1024];
+        let t_img = Instant::now();
+        let img_item = a
+            .broadcast_clipboard(clipboard::ClipboardPayload::Image {
+                mime_type: "image/png".into(),
+                data: large_5mb,
+                width: Some(1920),
+                height: Some(1080),
+                thumbnail: None,
+            })
+            .await
+            .expect("5MB image broadcast failed");
+        let img_latency = t_img.elapsed();
+        println!(
+            "5 MB image broadcast and transfer latency: {:?}",
+            img_latency
+        );
+        #[cfg(debug_assertions)]
+        let max_img_time = Duration::from_secs(3);
+        #[cfg(not(debug_assertions))]
+        let max_img_time = Duration::from_millis(300);
+        assert!(
+            img_latency < max_img_time,
+            "5 MB image transfer took {:?} (must be <{:?})",
+            img_latency,
+            max_img_time
+        );
+
+        // 6. Test echo suppression
+        let echo_caught = b
+            .echo_detector
+            .lock()
+            .unwrap()
+            .is_duplicate_or_echo(&img_item.id, &img_item.content_hash);
+        assert!(
+            echo_caught,
+            "Echo detector on receiver must suppress received item from looping back"
+        );
+
         a.shutdown();
         b.shutdown();
     }

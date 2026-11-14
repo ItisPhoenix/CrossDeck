@@ -19,6 +19,46 @@ fn set_autostart(enabled: bool) -> Result<(), String> {
 fn client_command(service: tauri::State<'_, ServiceState>, json: String) -> Result<(), String> {
     service.command(json)
 }
+#[tauri::command]
+fn clipboard_history(
+    service: tauri::State<'_, ServiceState>,
+    query: String,
+    kind: Option<String>,
+    pinned_only: bool,
+    limit: u32,
+) -> Result<String, String> {
+    service.clipboard_history(query, kind, pinned_only, limit)
+}
+#[tauri::command]
+fn clipboard_copy(service: tauri::State<'_, ServiceState>, id: String) -> Result<(), String> {
+    service.clipboard_copy(id)
+}
+#[tauri::command]
+fn clipboard_pin(
+    service: tauri::State<'_, ServiceState>,
+    id: String,
+    pinned: bool,
+) -> Result<(), String> {
+    service.clipboard_pin(id, pinned)
+}
+#[tauri::command]
+fn clipboard_delete(service: tauri::State<'_, ServiceState>, id: String) -> Result<(), String> {
+    service.clipboard_delete(id)
+}
+#[tauri::command]
+fn clipboard_clear(
+    service: tauri::State<'_, ServiceState>,
+    keep_pinned: bool,
+) -> Result<(), String> {
+    service.clipboard_clear(keep_pinned)
+}
+#[tauri::command]
+fn clipboard_send_text(
+    service: tauri::State<'_, ServiceState>,
+    text: String,
+) -> Result<(), String> {
+    service.clipboard_send_text(text)
+}
 fn main() {
     let context = tauri::generate_context!();
     let title = context
@@ -36,7 +76,17 @@ fn main() {
             }
         };
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![client_snapshot,client_command,set_autostart])
+        .invoke_handler(tauri::generate_handler![
+            client_snapshot,
+            client_command,
+            set_autostart,
+            clipboard_history,
+            clipboard_copy,
+            clipboard_pin,
+            clipboard_delete,
+            clipboard_clear,
+            clipboard_send_text
+        ])
         .setup(|app| {
             app.manage(ServiceState::start(app));
             let window = app.get_webview_window("main").ok_or("main window missing")?;
