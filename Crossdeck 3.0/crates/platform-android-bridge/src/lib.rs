@@ -70,3 +70,9 @@ impl Client {
         self.engine.shutdown();
     }
 }
+
+impl Client {
+    pub fn known_peer_addresses(&self) -> Vec<std::net::SocketAddr> {
+        self.engine.known_peer_addresses()
+    }
+}

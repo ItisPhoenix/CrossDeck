@@ -5,7 +5,7 @@ use tauri::Manager;
 pub struct ServiceState {
     pub client: Result<Arc<Client>, String>,
     pub ble: Arc<Mutex<Option<platform_windows::BleNudge>>>,
-    _network: Option<platform_windows::NetworkWatcher>,
+    _network: Option<Arc<platform_windows::NetworkWatcher>>,
     _power: Option<platform_windows::PowerWatcher>,
 }
 impl ServiceState {
@@ -27,7 +27,11 @@ impl ServiceState {
                     }
                 });
                 let power_weak = Arc::downgrade(&client);
+                let power_net_weak = Arc::downgrade(&network);
                 let power = platform_windows::PowerWatcher::start(Arc::new(move || {
+                    if let Some(net) = power_net_weak.upgrade() {
+                        net.notify_resume();
+                    }
                     if let Some(client) = power_weak.upgrade() {
                         client.resumed();
                     }
@@ -80,7 +84,7 @@ impl ServiceState {
         }
     }
 }
-type Started = (Arc<Client>, platform_windows::NetworkWatcher);
+type Started = (Arc<Client>, Arc<platform_windows::NetworkWatcher>);
 fn start(app: &tauri::App) -> Result<Started, String> {
     let directory = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
@@ -97,12 +101,28 @@ fn start(app: &tauri::App) -> Result<Started, String> {
         key.to_vec(),
     )
     .map_err(|e| e.to_string())?;
-    let weak = Arc::downgrade(&client);
-    let network = platform_windows::NetworkWatcher::start(Arc::new(move || {
-        if let Some(client) = weak.upgrade() {
-            client.network_changed();
-        }
-    }))?;
+    let weak_changed = Arc::downgrade(&client);
+    let weak_available = Arc::downgrade(&client);
+    let weak_targets = Arc::downgrade(&client);
+    let network = Arc::new(platform_windows::NetworkWatcher::start(
+        Arc::new(move || {
+            if let Some(client) = weak_changed.upgrade() {
+                client.network_changed();
+            }
+        }),
+        Arc::new(move || {
+            if let Some(client) = weak_available.upgrade() {
+                client.network_available();
+            }
+        }),
+        Arc::new(move || {
+            if let Some(client) = weak_targets.upgrade() {
+                client.known_peer_addresses()
+            } else {
+                Vec::new()
+            }
+        }),
+    )?);
     let marker = directory.join("startup-configured");
     if !marker.exists() {
         platform_windows::set_autostart(

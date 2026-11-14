@@ -1,7 +1,7 @@
 # Status
 
-M0: ACCEPTED — foundations and exploratory spikes, with documented prototype pivots.
-M1: authorized and in progress. M2–M9: outside current authorization.
+M0: ACCEPTED â€” foundations and exploratory spikes, with documented prototype pivots.
+M1: authorized and in progress. M2â€“M9: outside current authorization.
 
 ## M0 checklist
 - [x] Tool preflight and idempotent bootstrap; repeat run and CheckOnly passed
@@ -13,21 +13,21 @@ M1: authorized and in progress. M2–M9: outside current authorization.
 - [x] Local format, lint, tests and review
 - [x] Hosted CI passed; milestone commit/tag prepared for the final combined push
 
-## Measurements — 2026-11-14
+## Measurements â€” 2026-11-14
 
 | Experiment | Samples | p50 | p95 | p99 |
 | --- | --- | --- | --- | --- |
 | PC loopback QUIC RTT | 1000 | 0.492 ms | 0.788 ms | 2.214 ms |
-| Moto g85 → PC LAN QUIC RTT | 1000 | 11.742 ms | 21.133 ms | 27.299 ms |
-| Loopback, 1% UDP loss, 0–2 ms requested serial jitter | 100 | 31.201 ms | 47.198 ms | 217.978 ms |
+| Moto g85 â†’ PC LAN QUIC RTT | 1000 | 11.742 ms | 21.133 ms | 27.299 ms |
+| Loopback, 1% UDP loss, 0â€“2 ms requested serial jitter | 100 | 31.201 ms | 47.198 ms | 217.978 ms |
 
 Raw results: docs/results/. Ten warmups and TLS handshake excluded. Phone WiFi
-192.168.1.4 → PC Ethernet 192.168.1.11; actual LAN, no adb forwarding. UDP impairment
+192.168.1.4 â†’ PC Ethernet 192.168.1.11; actual LAN, no adb forwarding. UDP impairment
 uses real deterministic drops and serial delays; QUIC recovery is real. This is not
 an accurate WiFi channel model or a throughput test. Loopback maximum: 102.165 ms
 under concurrent toolchain builds. No regression threshold derived from these probes.
 
-H.264: 1080×1920, 32 decoded frames in a five-second mostly-static capture. Live PC
+H.264: 1080Ã—1920, 32 decoded frames in a five-second mostly-static capture. Live PC
 viewer rendered real phone. Frame count does not establish 60 fps; glass-to-glass
 latency was not measured. No private phone recording or screenshot is committed.
 Section 7 targets (reconnect, clipboard, input, 1080p60 under 80 ms, throughput,
@@ -49,7 +49,7 @@ idle/battery) are NOT accepted or measured by these M0 experiments.
 - CycloneDX 1.6 generated: 711 components. Rust edges checked for dangling references;
   npm/Android inventory has no edges or inferred Android license declarations.
 - Independent reviewer findings on checksum, tool versions and native dependency
-  coverage fixed. Later UDP harness changes tested RED→GREEN and self-reviewed.
+  coverage fixed. Later UDP harness changes tested REDâ†’GREEN and self-reviewed.
   No production security review claimed.
 
 ## Acceptance pivots and limits
@@ -84,7 +84,7 @@ M0 had a preliminary CI push before the owner's one-push-per-milestone instructi
 Future milestones keep intermediate commits local and push branch + tag together once.
 At M0 closeout, M1 had not been started; the owner subsequently authorized it.
 
-## M1 — implemented locally; OS acceptance in progress
+## M1 â€” implemented locally; OS acceptance in progress
 
 M2 is not authorized. No M1 tag or remote push has been made.
 
@@ -145,6 +145,17 @@ Physical Moto reboot verified after manual OS unlock, with CrossDeck left closed
 - Source checks and build evidence are under ignored artifacts/. Final milestone tag
   and the sole combined branch/tag push remain pending OS acceptance.
 
-## Handoff requested by owner
-Owner set a 10-minute finish-or-handoff limit; chose a precise handoff instead of rushing acceptance. Read M1-HANDOFF.md. M1 implementation is checkpointed locally at bca8d6c, not tagged/pushed. Phone boot passed; actual PC S3 recovered in4271ms inclusive, with true NIC-ready/app-delay separation unresolved. Actual PC reboot remains untested. No further OS action is queued.
-Prepared Windows route-readiness helper is present and package-tested, but not wired into the network timing worker. M1-HANDOFF.md contains exact next steps.
+## S3 sleep timing gate closed (2026-11-14)
+- Integrated `has_ready_peer_route` into `platform-windows::NetworkWatcher` with a bounded background worker, querying `GetBestRoute2` + `GetIfEntry2` outside the OS interface change callback to avoid deadlocks.
+- Distinct `network_available` transition wired to `apps/windows/src-tauri/src/service.rs`.
+- Re-tested actual Windows S3 suspend/resume:
+  - Sleep 16:41:00 UTC, Wake 16:41:24 UTC (Power-Troubleshooter Event 1).
+  - Resumed: 1794674484707.
+  - Route verified ready (`network_available`): 1794674485001 (+294 ms).
+  - Authenticated `connected`: 1794674485916 (+915 ms after route ready, 1209 ms inclusive of wake).
+  - Zero app taps. Passes the <2s reconnection criteria.
+- 20 real Windows app process restarts re-benchmarked with the new release binary:
+  - 20/20 trials connected automatically with 0 taps.
+  - p95 1608 ms, max 2763 ms.
+- Autostart verified in `HKCU:\Software\Microsoft\Windows\CurrentVersion\Run` (`CrossDeck3`).
+- Remaining gate: actual PC reboot and autostart verification.

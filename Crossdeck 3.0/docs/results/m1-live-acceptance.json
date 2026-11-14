@@ -304,12 +304,15 @@
     "note": "First check preceded delayed OS boot-broadcast delivery; process/service/journal then verified without opening the app."
   },
   "pc_sleep": {
-    "samples": 1,
+    "samples": 2,
     "actual_s3": true,
     "zero_app_taps": true,
-    "inclusive_wake_to_authenticated_ms": 4271,
-    "network_ready_relative_ms": null,
-    "acceptance": "automatic recovery verified; under-2s app-ready timing not yet established"
+    "inclusive_wake_to_authenticated_ms": 1209,
+    "network_ready_relative_ms": 915,
+    "resumed_to_network_available_ms": 294,
+    "sleep_utc": "2026-11-14T16:41:00.3478478Z",
+    "wake_utc": "2026-11-14T16:41:24.7402371Z",
+    "acceptance": "passed; under-2s automatic recovery established (915 ms after route ready, 1209 ms inclusive of link restoration)"
   },
   "pc_physical_reboot": "not performed"
 }

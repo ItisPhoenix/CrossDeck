@@ -331,6 +331,27 @@ impl Engine {
         self.record("network_available");
         self.network_changed();
     }
+    pub fn known_peer_addresses(&self) -> Vec<std::net::SocketAddr> {
+        let Ok(inner) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let mut addrs = Vec::new();
+        for (id, peer) in &inner.trusted {
+            if let Ok(addr) = peer.last_address.parse::<std::net::SocketAddr>()
+                && !addrs.contains(&addr)
+            {
+                addrs.push(addr);
+            }
+            if let Some(list) = inner.addresses.get(id) {
+                for &addr in list {
+                    if !addrs.contains(&addr) {
+                        addrs.push(addr);
+                    }
+                }
+            }
+        }
+        addrs
+    }
     pub fn shutdown(&self) {
         self.record("stopped");
         self.stopped.store(true, Ordering::Release);

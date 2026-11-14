@@ -77,4 +77,10 @@ mod tests {
         assert!(!has_ready_peer_route(&[]));
         assert!(!has_ready_peer_route(&invalid));
     }
+
+    #[test]
+    fn loopback_destination_route_is_ready_on_windows() {
+        let loopback = ["127.0.0.1:45455".parse().unwrap()];
+        assert!(has_ready_peer_route(&loopback));
+    }
 }

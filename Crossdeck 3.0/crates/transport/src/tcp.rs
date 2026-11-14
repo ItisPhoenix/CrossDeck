@@ -504,9 +504,11 @@ mod tests {
             let request = server.accept_request().await.unwrap();
             assert_eq!(request.bytes(), b"hello");
             request.reply(b"world".to_vec()).await.unwrap();
+            server
         });
         assert_eq!(client.request(b"hello".to_vec()).await.unwrap(), b"world");
-        response_task.await.unwrap();
+        let server = response_task.await.unwrap();
+        server.close();
         client.close();
     }
 }
