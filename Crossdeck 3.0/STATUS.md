@@ -144,3 +144,7 @@ Physical Moto reboot verified after manual OS unlock, with CrossDeck left closed
   then actual PC reboot/sign-in, verify Run autostart and same trust with no app taps.
 - Source checks and build evidence are under ignored artifacts/. Final milestone tag
   and the sole combined branch/tag push remain pending OS acceptance.
+
+## Handoff requested by owner
+Owner set a 10-minute finish-or-handoff limit; chose a precise handoff instead of rushing acceptance. Read M1-HANDOFF.md. M1 implementation is checkpointed locally at bca8d6c, not tagged/pushed. Phone boot passed; actual PC S3 recovered in4271ms inclusive, with true NIC-ready/app-delay separation unresolved. Actual PC reboot remains untested. No further OS action is queued.
+Prepared Windows route-readiness helper is present and package-tested, but not wired into the network timing worker. M1-HANDOFF.md contains exact next steps.

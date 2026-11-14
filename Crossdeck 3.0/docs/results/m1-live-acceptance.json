@@ -302,5 +302,14 @@
     "native_callback_to_connected_ms": 81,
     "os_process_start_to_connected_ms": 4332,
     "note": "First check preceded delayed OS boot-broadcast delivery; process/service/journal then verified without opening the app."
-  }
+  },
+  "pc_sleep": {
+    "samples": 1,
+    "actual_s3": true,
+    "zero_app_taps": true,
+    "inclusive_wake_to_authenticated_ms": 4271,
+    "network_ready_relative_ms": null,
+    "acceptance": "automatic recovery verified; under-2s app-ready timing not yet established"
+  },
+  "pc_physical_reboot": "not performed"
 }

@@ -2,6 +2,8 @@ use std::{fs, path::Path};
 
 mod network;
 pub use network::NetworkWatcher;
+mod route;
+pub use route::has_ready_peer_route;
 mod power;
 pub use power::PowerWatcher;
 mod autostart;
