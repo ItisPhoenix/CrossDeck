@@ -14,3 +14,4 @@ Tag v3.0.0-m0 only after M0 acceptance. Push branch and tag when origin exists.
 Bootstrap missing tools from official channels; document privilege or external-device blockers.
 Record non-trivial choices and pivots in DECISIONS.md. Preserve error handling and accessibility.
 Use small solutions. Do not advertise placeholder crates as implemented features.
+Use Luna (gpt-6-luna) for future subagents. Keep intermediate commits local; one combined branch-and-tag push per milestone.

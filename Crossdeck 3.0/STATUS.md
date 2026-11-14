@@ -1,6 +1,6 @@
 # Status
 
-M0: local acceptance passed with documented spike pivots. Hosted CI and final tag pending.
+M0: ACCEPTED — foundations and exploratory spikes, with documented prototype pivots.
 M1–M9: not started; outside current authorization.
 
 ## M0 checklist
@@ -11,7 +11,7 @@ M1–M9: not started; outside current authorization.
 - [x] Windows/Android glass spikes; light/dark screenshots
 - [x] Live Android-to-PC H.264 prototype; documented adb/FFplay and measurement pivots
 - [x] Local format, lint, tests and review
-- [ ] Hosted CI, milestone commit/tag/push
+- [x] Hosted CI passed; milestone commit/tag prepared for the final combined push
 
 ## Measurements — 2026-11-14
 
@@ -19,7 +19,7 @@ M1–M9: not started; outside current authorization.
 | --- | --- | --- | --- | --- |
 | PC loopback QUIC RTT | 1000 | 0.492 ms | 0.788 ms | 2.214 ms |
 | Moto g85 → PC LAN QUIC RTT | 1000 | 11.742 ms | 21.133 ms | 27.299 ms |
-| Loopback, 1% UDP loss, 0–2 ms serial jitter | 100 | 31.201 ms | 47.198 ms | 217.978 ms |
+| Loopback, 1% UDP loss, 0–2 ms requested serial jitter | 100 | 31.201 ms | 47.198 ms | 217.978 ms |
 
 Raw results: docs/results/. Ten warmups and TLS handshake excluded. Phone WiFi
 192.168.1.4 → PC Ethernet 192.168.1.11; actual LAN, no adb forwarding. UDP impairment
@@ -70,3 +70,16 @@ Known warnings: one low-severity npm advisory (two dependent entries), five Andr
 lint warnings and Linux-only audit warnings. Exact exposure: DECISIONS.md.
 
 Next would be M1; do not start without a new user request.
+
+## Milestone closeout
+
+Milestone commit: `M0: Foundations and spikes`; tag: `v3.0.0-m0`, branch `crossdeck-3.0`.
+[Hosted CI run 43571161653](https://github.com/ItisPhoenix/CrossDeck/actions/runs/43571161653)
+passed all gates on implementation commit `c2cbf956fabcea8998782281b7db2454f6d57a02`:
+format, clippy, tests, benchmark, both dependency scans, SBOM, Windows build/check,
+Android SDK/APK/lint and artifact upload. This final closeout changes documentation only;
+its commit skips duplicate Actions. No implementation changes follow that passing run.
+
+M0 had a preliminary CI push before the owner's one-push-per-milestone instruction.
+Future milestones keep intermediate commits local and push branch + tag together once.
+M1 remains unauthorized and unstarted.
