@@ -1,0 +1,3 @@
+[crates.platform_android_bridge.bindings.kotlin]
+android = true
+android_cleaner = true

@@ -2,6 +2,9 @@ target/
 node_modules/
 dist/
 .gradle/
+apps/android/app/src/main/jniLibs/*/libplatform_android_bridge.so
+apps/android/app/build/generated/uniffi/
+apps/android/app/src/main/res/font/inter_variable.ttf
 **/build/
 local.properties
 .idea/

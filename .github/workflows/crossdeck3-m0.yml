@@ -1,4 +1,4 @@
-name: CrossDeck 3 M0
+name: CrossDeck 3 milestone checks
 on:
   push:
     branches: [crossdeck-3.0]
@@ -74,16 +74,22 @@ jobs:
       - name: Android SDK
         run: |
           $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat'
-          $packages = @('platforms;android-37.0', 'build-tools;37.0.0')
+          $packages = @('platforms;android-37.0', 'build-tools;37.0.0', 'ndk;27.1.12297006')
           if ((Get-Content $sdkmanager -Raw) -match 'Android CLI') { $packages = $packages | ForEach-Object { $_.Replace(';', '/') } }
           & $sdkmanager @packages
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Android Rust bridge tooling
+        run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo install uniffi --version 0.32.2 --features cli --bin uniffi-bindgen --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Android APK and lint
         working-directory: Crossdeck 3.0/apps/android
         run: ./gradlew.bat :app:assembleDebug :app:lintDebug --no-daemon
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: crossdeck3-m0-unsigned
+          name: crossdeck3-milestone-unsigned
           path: |
             Crossdeck 3.0/artifacts/
             Crossdeck 3.0/apps/windows/src-tauri/target/release/crossdeck-windows.exe

@@ -9,7 +9,7 @@ const configPath = resolve(root, 'apps/windows/src-tauri/tauri.conf.json');
 const config = JSON.parse(readFileSync(configPath, 'utf8'));
 config.productName = brand.name;
 config.identifier = brand.windowsId;
-config.app.windows[0].title = `${brand.name} · M0 spike`;
+config.app.windows[0].title = brand.name;
 writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n');
 const assets = resolve(root, 'apps/android/app/src/main/assets');
 mkdirSync(assets, { recursive: true });

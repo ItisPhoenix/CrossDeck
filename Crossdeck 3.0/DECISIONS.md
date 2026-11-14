@@ -75,3 +75,63 @@ trusted local configuration; dev server binds loopback. Do not feed it untrusted
 Android lint: zero errors, five advisory warnings (newer Gradle, backup extraction rules,
 missing launcher icon, two KTX suggestions). No data is stored by this spike; these do not
 block M0 exploratory acceptance. Production backup/icon/accessibility work remains later.
+
+## M1 execution scope
+User authorized M1 on 2026-11-14. Rust shared engine, OS-wrapped encryption key, encrypted SQLite trust, TLS exporter numeric comparison and explicit dual-device confirmation. One final branch/tag push only after acceptance. See M1 plan for shared shell contract.
+
+M1 bundled Inter font from rsms/inter commit 353b61b9f4430d5f420d56605a6e7993e0941470, SIL Open Font License 1.1 preserved in design/fonts/LICENSE.txt. Existing native typography fallback retained.
+
+M1 UI uses official @lucide/svelte 1.73.0 (ISC, lucide-icons/lucide); registry peer range Svelte5 verified. Native control font Inter bundled; modal revoke uses native dialog focus containment.
+
+### M1 implementation choices and additional dependencies
+
+| Dependency | Exact pin | License |
+| --- | --- | --- |
+| ring | 0.17.14 | Apache-2.0 AND ISC |
+| rusqlite (bundled SQLite) | 0.42.0 | MIT |
+| sha2 | 0.11.1 | MIT OR Apache-2.0 |
+| hex | 0.4.3 | MIT OR Apache-2.0 |
+| mdns-sd | 0.21.7 | Apache-2.0 OR MIT |
+| if-addrs | 0.15.0 | MIT OR BSD-3-Clause |
+| postcard (alloc only) | 1.1.3 | MIT OR Apache-2.0 |
+| tokio-rustls (ring provider) | 0.26.5 | MIT OR Apache-2.0 |
+| UniFFI runtime/macros | 0.32.2 | MPL-2.0 |
+| @tauri-apps/api | 2.12.4 | Apache-2.0 OR MIT |
+| JNA Android AAR | 5.19.1 | LGPL-2.1-or-later OR Apache-2.0 |
+
+Rust packages were checked against crates.io and actual local package sources; npm
+packages against the official registry/repository. JNA's official project documents
+Android `@aar` consumption and dual licensing; Google/Maven lockfiles pin the result.
+Windows 0.62.2 additional features use Microsoft-generated signatures for DPAPI,
+network-change callbacks, Registry, named mutex/window activation and WinRT BLE.
+
+Use AES-256-GCM from ring for SQLite payloads with random nonces and row-id AAD. The
+32-byte master is DPAPI-wrapped on Windows and Keystore-wrapped on Android. Missing,
+corrupt or mismatched key material fails closed; existing trust is never replaced.
+Android AtomicFile supplies synced atomic key-file commit/recovery; no custom file
+transaction or cryptographic primitive. Only encrypted peer payloads/identity are stored;
+row ids, schema and operational SQLite metadata are not encrypted.
+
+Pairing is closed on background startup. Opening the visible unpaired onboarding page
+opens one 120-second discovery window; this keeps Pair + two code confirmations within
+three pairing gestures without exposing a fresh headless service for unsolicited pairing.
+OS permission/setup gestures are recorded separately in device acceptance notes.
+Native Windows startup errors remain visible in the UI. Optional BLE startup runs off
+the UI thread and cannot block the main device service. Radio-disabled/permission-denied
+conditions degrade to LAN discovery. Windows enables per-user tray autostart on first
+successful setup; Settings can disable it. A named-mutex guard restores the existing
+window on a second launch, preserving one identity/session owner.
+
+Security reviews found and drove fixes for implicit pairing exposure, missing wrapped-key
+regeneration, key-file durability, candidate address overwrites, authenticated listening
+port caching for TCP, and low-contrast/focus/responsive/live-announcement UI behavior.
+The TCP cache regression failed with a temporary source port, then passed after the
+authenticated hello included the listening port. Fault injection also disables QUIC
+listeners and proves real mutual-TLS TCP fallback. These are automated results, not
+physical reboot/WiFi acceptance. No M1 tag/push is authorized by tests alone.
+
+M1 hardware acceptance uses a bounded local session-events.jsonl journal (timestamps, monotonic elapsed time, process id, fixed event only; no device names, addresses, keys, codes or content). Log failures never affect trust. Windows resume notification schedules reconnect and records actual resume, not a simulated state.
+
+M1 timing-boundary clarification: 2026-11-14 user delegated 'choose best' after seeing 20 real WiFi trials: 621 ms callback-relative p95 versus 4715 ms radio-inclusive p95. Use <2 s after native network availability; retain the inclusive miss as an explicit OS radio-association limitation. It is not presented as a literal <2 s WiFi-button-to-connected pass. User also confirmed saved work and authorized real phone reboot plus PC suspend/restart, with manual wake/unlock.
+
+Final WiFi-only acceptance repeated with distinct native IPv4-ready journal events (not BLE hints): 20/20 zero-tap cycles, app p95 704ms, radio-inclusive p95 8240ms (max9309ms). USB Ready For had provided an alternate IP route and caused the earlier driver's false timeout; temporarily switched to verified MTP/debug-only mode, then restored Ready For. No private files were accessed. Radio timing variability is retained in the report.

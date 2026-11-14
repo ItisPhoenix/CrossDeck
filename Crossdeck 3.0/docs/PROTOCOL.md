@@ -33,3 +33,61 @@ are deferred until the media path exists; no inferred one-way result is publishe
 Production protocol is intentionally not frozen by this experiment. M1 must define
 schema/capability negotiation, device authentication, bounded messages, feature scopes,
 revocation and rate limits before carrying clipboard, files or commands.
+
+## M1 control protocol (candidate; no feature payloads)
+
+Both transports negotiate TLS 1.3 and ALPN `crossdeck/1`. Both present their persistent
+self-signed device certificate and prove possession via rustls's TLS handshake signature
+verification. Known devices require the pinned leaf-certificate SHA-256 fingerprint.
+Unknown certificates are accepted only during a visible, owner-initiated 120-second
+pairing window. This establishes an encrypted candidate channel, not device trust.
+
+Each control payload starts with byte `01`, followed by Postcard 1.x encoding of this
+schema. Integers/enum tags use unsigned LEB128; strings are length-prefixed UTF-8; booleans
+are `00`/`01`. Field order is significant. Entire payload is limited to 2048 bytes.
+
+| Enum tag | Message | Ordered fields |
+| --- | --- | --- |
+| 0 | Hello | name:string, platform:string, trusted:bool, listening_port:u16 |
+| 1 | Approval | accepted:bool |
+| 2 | Heartbeat | none |
+| 3 | Revoked | none |
+| 4 | Ack | none |
+
+Reference vectors (decimal bytes; regression-tested): Hello(`PC`,`windows`,false,45455)
+is `[1,0,2,80,67,7,119,105,110,100,111,119,115,0,143,227,2]`; Approval(true) is
+`[1,1,1]`, Heartbeat `[1,2]`, Revoked `[1,3]`, and Ack `[1,4]`.
+
+Hello must be first in both directions; names contain 1–64 non-control Unicode characters,
+platform is `windows`, `android` or test-only `test`, and listening_port must be nonzero.
+The reconnect address uses the observed authenticated peer IP plus its declared listening
+port, never a TCP client's temporary source port. Advertised LAN addresses remain hints.
+Unknown versions, tags, trailing bytes, oversize/truncated frames and unexpected message
+sequences terminate the candidate/session. No clipboard, file, input or command message
+exists in M1, and new trusted records start with an empty permission list.
+
+QUIC uses one bounded bidirectional stream per request and a bounded reply, both followed
+by FIN. TCP/TLS uses a 4-byte big-endian frame length (9–2057), then a one-byte kind,
+8-byte big-endian nonzero request id, and 0–2048 payload bytes. Kinds: 1=request,
+2=response, 3=ping, 4=pong. Ping/pong have no payload. At most eight pending requests and
+eight queued incoming requests; requests time out after two seconds. TCP heartbeat is
+250 ms and idle deadline 1200 ms. QUIC uses equivalent keepalive/idle limits. TCP starts
+300 ms behind QUIC; the first authenticated successful candidate wins.
+
+Both endpoints derive 32 bytes from the completed TLS exporter with label
+`EXPORTER-CrossDeck-pair-v1` and empty context. Interpret the first four bytes as unsigned
+big-endian, modulo 1,000,000, and display exactly six decimal digits. Owners compare the
+codes on both screens and confirm on both; only then is the peer certificate persisted.
+This is numeric comparison, not a PIN/PAKE path. Pairing expiry is bounded by the original
+local window; one pending pairing is allowed, attempts are spaced two seconds apart,
+and five failed attempts close pairing for sixty seconds. No TOFU auto-approval.
+
+Revoke deletes the encrypted trust row, removes the live TLS allowlist entry, sends a
+best-effort authenticated revocation and closes the channel. If one side reports that
+trust is missing, the other must also return to bilateral confirmation; it must not
+silently reconstruct trust. Known-peer reconnect requires no approval. The lower
+fingerprint initiates automatic reconnect to prevent competing duplicate channels.
+
+Discovery races persisted address hints, mDNS and bounded UDP subnet replies. The
+anonymous BLE product UUID `4a5eac10-6a93-4d4e-aac3-75b4569ab001` is only a wake hint;
+it contains no device id/name/key, confers no trust, and debounces retries to five seconds.

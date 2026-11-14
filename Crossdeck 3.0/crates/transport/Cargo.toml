@@ -3,3 +3,10 @@ name = "transport"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+
+[dependencies]
+identity = { path = "../identity", version = "=3.0.0-m1" }
+quinn.workspace = true
+rustls.workspace = true
+tokio.workspace = true
+tokio-rustls = { version = "=0.26.5", default-features = false, features = ["ring"] }

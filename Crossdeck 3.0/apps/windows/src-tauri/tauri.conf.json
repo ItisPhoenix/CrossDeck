@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "CrossDeck 3.0",
-  "version": "3.0.0-m0",
+  "version": "3.0.0-m1",
   "identifier": "io.github.itisphoenix.crossdeck3",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -13,12 +13,13 @@
     "windows": [
       {
         "label": "main",
-        "title": "CrossDeck 3.0 · M0 spike",
+        "title": "CrossDeck 3.0",
         "width": 1100,
         "height": 850,
         "minWidth": 740,
         "minHeight": 700,
-        "transparent": true
+        "transparent": true,
+        "visible": false
       }
     ],
     "security": {

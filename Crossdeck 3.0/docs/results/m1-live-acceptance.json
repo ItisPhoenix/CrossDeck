@@ -1,0 +1,306 @@
+{
+  "hardware": "Windows desktop + Moto g85 5G (Android API 36)",
+  "pc_process_restart": {
+    "samples": 20,
+    "p95_ms": 1473,
+    "max_ms": 3394,
+    "zero_app_taps": true,
+    "reference": "Start-Process invocation to authenticated connected journal event",
+    "results": [
+      {
+        "trial": 1,
+        "launch_to_connected_ms": 3394,
+        "core_to_connected_ms": 503,
+        "app_taps": 0
+      },
+      {
+        "trial": 2,
+        "launch_to_connected_ms": 1456,
+        "core_to_connected_ms": 1021,
+        "app_taps": 0
+      },
+      {
+        "trial": 3,
+        "launch_to_connected_ms": 1438,
+        "core_to_connected_ms": 1032,
+        "app_taps": 0
+      },
+      {
+        "trial": 4,
+        "launch_to_connected_ms": 1467,
+        "core_to_connected_ms": 1004,
+        "app_taps": 0
+      },
+      {
+        "trial": 5,
+        "launch_to_connected_ms": 1472,
+        "core_to_connected_ms": 1043,
+        "app_taps": 0
+      },
+      {
+        "trial": 6,
+        "launch_to_connected_ms": 451,
+        "core_to_connected_ms": 54,
+        "app_taps": 0
+      },
+      {
+        "trial": 7,
+        "launch_to_connected_ms": 1473,
+        "core_to_connected_ms": 1034,
+        "app_taps": 0
+      },
+      {
+        "trial": 8,
+        "launch_to_connected_ms": 1427,
+        "core_to_connected_ms": 1038,
+        "app_taps": 0
+      },
+      {
+        "trial": 9,
+        "launch_to_connected_ms": 465,
+        "core_to_connected_ms": 61,
+        "app_taps": 0
+      },
+      {
+        "trial": 10,
+        "launch_to_connected_ms": 1449,
+        "core_to_connected_ms": 1059,
+        "app_taps": 0
+      },
+      {
+        "trial": 11,
+        "launch_to_connected_ms": 458,
+        "core_to_connected_ms": 42,
+        "app_taps": 0
+      },
+      {
+        "trial": 12,
+        "launch_to_connected_ms": 449,
+        "core_to_connected_ms": 53,
+        "app_taps": 0
+      },
+      {
+        "trial": 13,
+        "launch_to_connected_ms": 1449,
+        "core_to_connected_ms": 1030,
+        "app_taps": 0
+      },
+      {
+        "trial": 14,
+        "launch_to_connected_ms": 443,
+        "core_to_connected_ms": 81,
+        "app_taps": 0
+      },
+      {
+        "trial": 15,
+        "launch_to_connected_ms": 469,
+        "core_to_connected_ms": 55,
+        "app_taps": 0
+      },
+      {
+        "trial": 16,
+        "launch_to_connected_ms": 433,
+        "core_to_connected_ms": 63,
+        "app_taps": 0
+      },
+      {
+        "trial": 17,
+        "launch_to_connected_ms": 1441,
+        "core_to_connected_ms": 1035,
+        "app_taps": 0
+      },
+      {
+        "trial": 18,
+        "launch_to_connected_ms": 468,
+        "core_to_connected_ms": 93,
+        "app_taps": 0
+      },
+      {
+        "trial": 19,
+        "launch_to_connected_ms": 1450,
+        "core_to_connected_ms": 1001,
+        "app_taps": 0
+      },
+      {
+        "trial": 20,
+        "launch_to_connected_ms": 447,
+        "core_to_connected_ms": 66,
+        "app_taps": 0
+      }
+    ]
+  },
+  "wifi": {
+    "samples": 20,
+    "app_p95_ms": 704,
+    "inclusive_p95_ms": 8240,
+    "app_max_ms": 811.0,
+    "inclusive_max_ms": 9309.0,
+    "reference": "native WiFi/Ethernet IPv4-ready callback relative to authenticated connection; negative means connected before callback delivery",
+    "conditions": "USB control in MTP/debug mode; no RNDIS alternate network during measured run; original Ready For mode restored afterward",
+    "target_boundary": "User delegated best boundary: under 2 s after native network availability; inclusive radio result explicitly retained",
+    "results": [
+      {
+        "trial": 1,
+        "wifi_enable_to_connected_ms": 4720,
+        "last_network_callback_to_connected_ms": 537,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 2,
+        "wifi_enable_to_connected_ms": 5023,
+        "last_network_callback_to_connected_ms": 811,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 3,
+        "wifi_enable_to_connected_ms": 4247,
+        "last_network_callback_to_connected_ms": 114,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 4,
+        "wifi_enable_to_connected_ms": 4620,
+        "last_network_callback_to_connected_ms": 207,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 5,
+        "wifi_enable_to_connected_ms": 4656,
+        "last_network_callback_to_connected_ms": 313,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 6,
+        "wifi_enable_to_connected_ms": 4786,
+        "last_network_callback_to_connected_ms": 583,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 7,
+        "wifi_enable_to_connected_ms": 4807,
+        "last_network_callback_to_connected_ms": 172,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 8,
+        "wifi_enable_to_connected_ms": 4793,
+        "last_network_callback_to_connected_ms": 492,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 9,
+        "wifi_enable_to_connected_ms": 4590,
+        "last_network_callback_to_connected_ms": 273,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 10,
+        "wifi_enable_to_connected_ms": 4623,
+        "last_network_callback_to_connected_ms": 362,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 11,
+        "wifi_enable_to_connected_ms": 4917,
+        "last_network_callback_to_connected_ms": 634,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 12,
+        "wifi_enable_to_connected_ms": 4595,
+        "last_network_callback_to_connected_ms": 287,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 13,
+        "wifi_enable_to_connected_ms": 4673,
+        "last_network_callback_to_connected_ms": 387,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 14,
+        "wifi_enable_to_connected_ms": 4738,
+        "last_network_callback_to_connected_ms": 432,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 15,
+        "wifi_enable_to_connected_ms": 4583,
+        "last_network_callback_to_connected_ms": 392,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 16,
+        "wifi_enable_to_connected_ms": 8240,
+        "last_network_callback_to_connected_ms": 196,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 17,
+        "wifi_enable_to_connected_ms": 4403,
+        "last_network_callback_to_connected_ms": 192,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 18,
+        "wifi_enable_to_connected_ms": 4513,
+        "last_network_callback_to_connected_ms": 292,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 19,
+        "wifi_enable_to_connected_ms": 4612,
+        "last_network_callback_to_connected_ms": 436,
+        "connected_before_callback": false,
+        "app_taps": 0
+      },
+      {
+        "trial": 20,
+        "wifi_enable_to_connected_ms": 9309,
+        "last_network_callback_to_connected_ms": 704,
+        "connected_before_callback": false,
+        "app_taps": 0
+      }
+    ]
+  },
+  "pairing": {
+    "actions": 3,
+    "both_codes_matched": true,
+    "one_sided_approval_remained_untrusted": true
+  },
+  "revocation": {
+    "phone_removed_trust": true,
+    "pc_removed_trust": true
+  },
+  "os_tests": "pending actual reboot/sleep handoff",
+  "phone_boot": {
+    "samples": 1,
+    "physical_boot_id_changed": true,
+    "receiver_started": true,
+    "foreground_service": true,
+    "trust_retained": true,
+    "crossdeck_taps": 0,
+    "core_start_to_connected_ms": 222,
+    "native_callback_to_connected_ms": 81,
+    "os_process_start_to_connected_ms": 4332,
+    "note": "First check preceded delayed OS boot-broadcast delivery; process/service/journal then verified without opening the app."
+  }
+}

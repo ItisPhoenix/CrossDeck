@@ -1,34 +1,116 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
+  import { Link, Laptop, Grid2X2, SlidersHorizontal, ShieldCheck } from '@lucide/svelte';
   import brand from '../../../brand.json';
   import tokens from '../../../design/tokens.json';
-  let dark = $state(window.matchMedia('(prefers-color-scheme: dark)').matches);
+
+  type Device = { id: string; name: string; address: string; state: string; trusted: boolean };
+  type Snapshot = { device_id: string; name: string; state: string; local_addresses: string[]; devices: Device[]; pairing: null | { id: string; name: string; code: string; local_confirmed: boolean; expires_in_seconds: number }; error: string | null; discovery: { mdns: boolean; ble: boolean }; version: number };
+  let snapshot = $state<Snapshot | null>(null);
+  let error = $state('');
+  let actionError = $state('');
+  let loading = $state(true);
+  let theme = $state<'system' | 'light' | 'dark'>('system');
+  let systemDark = $state(window.matchMedia('(prefers-color-scheme: dark)').matches);
   let solid = $state(false);
-  const features = [
-    ['Clipboard', 'Text, images and history'], ['Files', 'Send and resume'],
-    ['Phone', 'Browse your phone'], ['Screen', 'Mirror and control'],
-    ['Notifications', 'Keep conversations close'], ['Proximity', 'Lock when you leave']
-  ];
-  const palette = $derived(dark ? tokens.dark : tokens.light);
+  let page = $state('Devices');
+  let address = $state('');
+  let revoking = $state<Device | null>(null);
+  let busy = $state(false);
+  let revokeDialog = $state<HTMLDialogElement>();
+  function closeRevoke(){revokeDialog?.close();revoking=null;}
+  let autostart = $state(false);
+  $effect(() => { if (revoking && revokeDialog && !revokeDialog.open) revokeDialog.showModal(); });
+  const navigation = [{name:'Link',icon:Link},{name:'Devices',icon:Laptop},{name:'Deck',icon:Grid2X2},{name:'Settings',icon:SlidersHorizontal}];
+  const stateLabels:Record<string,string>={Unpaired:'Not paired',TrustedOffline:'Paired · offline',Discovering:'Looking nearby',Connecting:'Reconnecting',Pairing:'Verify both screens',Connected:'Connected',Degraded:'Needs attention'};
+  let dark = $derived(theme === 'dark' || (theme === 'system' && systemDark));
+  let palette = $derived(dark ? tokens.dark : tokens.light);
+
+  async function refresh() {
+    try {
+      const json = await invoke<string>('client_snapshot');
+      snapshot = JSON.parse(json) as Snapshot;
+      autostart = (JSON.parse(json) as {autostart?:boolean}).autostart ?? false;
+      error = snapshot.error ?? '';
+      loading = false;
+    } catch (e) {
+      error = `CrossDeck could not reach its local device service. ${String(e)}`;
+      loading = false;
+    }
+  }
+  async function command(value: Record<string, string>) {
+    busy = true;
+    try { await invoke('client_command', { json: JSON.stringify(value) }); actionError = ''; }
+    catch (e) { actionError = `That action could not be completed. ${String(e)}`; }
+    finally { busy = false; await refresh(); }
+  }
+  onMount(() => {
+    const media=window.matchMedia('(prefers-color-scheme: dark)');
+    const updateTheme=()=>{systemDark=media.matches;};media.addEventListener('change',updateTheme);
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 500);return () => {clearInterval(timer);media.removeEventListener('change',updateTheme);};
+  });
+  async function toggleAutostart() {
+    try { await invoke('set_autostart',{enabled:!autostart});actionError='';await refresh(); }
+    catch(e) {actionError=`Windows startup could not be changed. ${String(e)}`;}
+  }
 </script>
 
-<svelte:head><title>{brand.name} · M0 spike</title></svelte:head>
-<div class:solid class="shell" style:--bg={palette.background} style:--surface={palette.surface} style:--text={palette.text} style:--muted={palette.muted} style:--accent={brand.accent}>
-  <aside aria-label="Main navigation">
-    <div class="brand"><span class="mark">C</span><strong>{brand.shortName}</strong></div>
-    <div class="nav"><span aria-current="page">Link</span><span>Deck · later</span><span>Devices · later</span><span>Settings · later</span></div>
-    <p class="foot">M0 · Visual spike<br>No device connection</p>
+<svelte:head><title>{brand.name} · Devices</title></svelte:head>
+<div class="shell" class:solid style:--bg={palette.background} style:--surface={palette.surface} style:--text={palette.text} style:--muted={palette.muted} style:--accent={brand.accent} style:--warning={palette.warning} style:--success={palette.success}>
+  <aside class="rail" aria-label="Main navigation">
+    <a class="brand" href="#devices" onclick={() => page = 'Devices'}><span class="mark">C</span><span><strong>{brand.shortName}</strong><small>LINK</small></span></a>
+    <nav aria-label="Sections">
+      {#each navigation as item}
+        <button class:active={page === item.name} disabled={item.name === 'Deck'} aria-current={page === item.name ? 'page' : undefined} onclick={() => page = item.name}>
+          <span class="nav-icon" aria-hidden="true"><item.icon size={18}/></span>{item.name}{#if item.name === 'Deck'}<span class="soon">Later</span>{/if}
+        </button>
+      {/each}
+    </nav>
+    <div class="rail-bottom"><span class="privacy-mark" aria-hidden="true"><ShieldCheck size={20}/></span><span>Private by design<small>Devices stay on your network</small></span></div>
   </aside>
+
   <main>
-    <header><span class="pill"><span class="dot"></span>Not paired</span><div class="controls"><button onclick={() => dark = !dark} aria-pressed={dark}>Dark theme</button><button onclick={() => solid = !solid} aria-pressed={solid}>Reduce transparency</button></div></header>
-    <section class="intro"><p class="eyebrow">YOUR DEVICES, CLOSER</p><h1>One space.<br>Both devices.</h1><p>Foundations first. These tiles preview the shape of Link.<br>Features arrive in later milestones.</p></section>
-    <section class="cards" aria-label="Planned Link features">
-      {#each features as [title, description], i}<article><span class="number">0{i + 1}</span><h2>{title}</h2><p>{description}</p><span class="status">Not implemented</span></article>{/each}
-    </section>
-    <footer>Local first. No accounts. No telemetry. <span>M0 / Foundations</span></footer>
+    <header class="topbar">
+      <div class="crumb">CrossDeck <span>/</span> {page}</div>
+      <div class="top-actions">
+        <span class="connection" role="status" aria-live="polite" class:connected={snapshot?.state === 'Connected'}><i></i>{snapshot ? (stateLabels[snapshot.state] ?? snapshot.state) : (loading ? 'Starting' : 'Unavailable')}</span>
+        <label class="theme-control">Appearance
+          <select bind:value={theme} aria-label="Appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+        </label>
+        <button class="transparency" aria-pressed={solid} onclick={() => solid = !solid}>{solid ? 'Glass on' : 'Solid surfaces'}</button>
+      </div>
+    </header>
+
+    {#if page === 'Settings'}
+      <section class="page-head"><p class="kicker">PREFERENCES</p><h1>Settings</h1><p>Choose how CrossDeck looks on this PC.</p></section>
+      <section class="settings-panel"><h2>Appearance</h2><p>System follows Windows. Solid surfaces reduce transparency effects.</p><div class="setting-row"><label for="appearance">Theme</label><select id="appearance" bind:value={theme}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></div><div class="setting-row"><span>Transparency</span><button aria-pressed={solid} onclick={() => solid = !solid}>{solid ? 'Use glass' : 'Use solid surfaces'}</button></div></section>
+      <section class="settings-panel"><h2>Stay connected</h2><p>Start CrossDeck when you sign in to Windows so trusted devices reconnect without opening the app.</p><div class="setting-row"><span>Start with Windows</span><button aria-pressed={autostart} onclick={toggleAutostart}>{autostart?'Enabled':'Enable'}</button></div>{#if actionError}<p role="alert">{actionError}</p>{/if}</section>
+    {:else}
+      <section class="page-head"><p class="kicker">LINK</p><h1>Your devices</h1><p>Pair once. CrossDeck reconnects when both devices are available.</p></section>
+
+      {#if error || actionError}<div class="notice error" role="alert"><span aria-hidden="true">!</span><div><strong>Connection needs attention</strong><p>{actionError || error}</p><button class="text-button" onclick={() => {actionError='';void refresh();}}>Try again</button></div></div>{/if}
+      <p class="sr-only" role="status" aria-live="polite">{snapshot?.pairing?`Pairing request from ${snapshot.pairing.name}. Compare the verification code on both devices.`:''}</p>
+      {#if snapshot?.pairing}
+        <section class="verify-panel" aria-labelledby="verify-title"><div class="verify-head"><div><p class="kicker">VERIFY THIS DEVICE</p><h2 id="verify-title">Is this the same code?</h2></div><span class="expires">Expires in {snapshot.pairing.expires_in_seconds}s</span></div><p>Compare this code with <strong>{snapshot.pairing.name}</strong>. Confirm only if both screens match.</p><div class="code" aria-label={`Verification code ${snapshot.pairing.code}`}>{snapshot.pairing.code.split('').join(' ')}</div><div class="warning"><strong>Check both screens</strong><span>Never approve a code you cannot see on the other device.</span></div><div class="verify-actions"><button class="secondary" disabled={busy} onclick={() => command({action:'reject',id:snapshot!.pairing!.id})}>Reject</button><button class="primary" disabled={busy} onclick={() => command({action:'confirm',id:snapshot!.pairing!.id})}>Codes match · Confirm</button></div></section>
+      {/if}
+
+      <section class="device-section" aria-labelledby="paired-title"><div class="section-heading"><div><h2 id="paired-title">Paired devices</h2><p>Trusted devices can reconnect automatically.</p></div><button class="discover" disabled={busy || loading} onclick={() => command({action:'discover'})}><span aria-hidden="true">⌕</span> Find nearby</button></div>
+        {#if loading}<div class="empty"><span class="spinner" aria-hidden="true"></span><div><strong>Checking device status</strong><p>Connecting to the local CrossDeck service…</p></div></div>
+        {:else if snapshot && snapshot.devices.filter(d => d.trusted).length}<div class="device-list">{#each snapshot.devices.filter(d => d.trusted) as device}<article class="device-row"><div class="device-glyph" aria-hidden="true">▯</div><div class="device-info"><strong>{device.name}</strong><span>{device.address || 'Address available when online'}</span></div><span class="device-state" class:online={device.state === 'Connected'}><i></i>{stateLabels[device.state] ?? device.state}</span><button class="revoke" disabled={busy} onclick={() => revoking = device}>Remove</button></article>{/each}</div>
+        {:else if snapshot}<div class="empty"><span class="empty-glyph" aria-hidden="true">▯</span><div><strong>No paired devices yet</strong><p>Find your phone nearby, then compare the code on both screens.</p></div></div>
+        {:else if !error}<div class="empty"><strong>Waiting for device service</strong><p>Device status will appear here when the local service is ready.</p></div>{/if}
+      </section>
+
+      {#if snapshot && snapshot.devices.some(d => !d.trusted)}
+        <section class="nearby" aria-labelledby="nearby-title"><div class="section-heading"><div><h2 id="nearby-title">Nearby</h2><p>Only devices currently advertising for pairing appear here.</p></div><span class="scan-state"><i></i>{snapshot.state === 'Discovering' ? 'Searching nearby' : 'Device found'}</span></div><div class="device-list">{#each snapshot.devices.filter(d => !d.trusted) as device}<article class="device-row"><div class="device-glyph phone" aria-hidden="true">▯</div><div class="device-info"><strong>{device.name}</strong><span>{device.address || 'Found on your local network'}</span></div><span class="device-state">Ready to pair</span><button class="primary small" disabled={busy} onclick={() => command({action:'pair',id:device.id})}>Pair</button></article>{/each}</div></section>
+      {/if}
+
+      <section class="manual"><div><h2>Connect by address</h2><p>Use this if your device does not appear in discovery.</p></div><form onsubmit={(e) => { e.preventDefault(); if (address.trim()) command({action:'connect',address:address.trim()}); }}><label class="sr-only" for="address">Device IP address</label><input id="address" bind:value={address} placeholder="192.168.1.20:45455" autocomplete="off" /><button class="secondary" disabled={busy || !address.trim()}>Connect</button></form></section>
+    {/if}
+    <footer><span>CrossDeck keeps pairing and connection data on your devices.</span><span>{snapshot?.name ?? 'Local device'}{snapshot?.local_addresses?.[0] ? ` · ${snapshot.local_addresses[0]}` : ''}</span></footer>
   </main>
 </div>
 
-<style>
-  :global(*){box-sizing:border-box} :global(body){margin:0;font-family:Inter,Segoe UI,sans-serif;background:transparent} :global(button){font:inherit} :global(button:focus-visible){outline:3px solid var(--accent);outline-offset:3px}
-  .shell{display:flex;min-height:100vh;color:var(--text);background:color-mix(in srgb,var(--bg) 83%,transparent)}.solid{background:var(--bg)}aside{width:216px;flex-shrink:0;padding:32px 24px;display:flex;flex-direction:column;border-right:1px solid color-mix(in srgb,var(--muted) 15%,transparent);background:color-mix(in srgb,var(--surface) 48%,transparent)}.brand{display:flex;align-items:center;gap:12px;font-size:19px}.mark{display:grid;place-items:center;width:36px;height:36px;border-radius:12px;background:var(--accent);color:white}.nav{display:grid;gap:12px;margin-top:64px}.nav span{padding:14px 18px;border-radius:16px;color:var(--muted)}.nav [aria-current]{background:var(--surface);color:var(--text);font-weight:600}.foot{margin-top:auto;font-size:12px;line-height:1.8;color:var(--muted)}main{padding:28px 42px;width:100%;max-width:1300px}header{display:flex;align-items:center;justify-content:space-between;gap:16px}.pill{display:flex;gap:8px;align-items:center;border:1px solid color-mix(in srgb,var(--muted) 20%,transparent);border-radius:999px;padding:9px 15px;font-size:13px}.dot{width:7px;height:7px;background:var(--muted);border-radius:50%}.controls{display:flex;gap:8px}button{border:1px solid color-mix(in srgb,var(--muted) 25%,transparent);border-radius:999px;padding:9px 14px;background:var(--surface);color:var(--text);cursor:pointer}button[aria-pressed=true]{box-shadow:inset 0 0 0 2px var(--accent)}.intro{padding:54px 0 30px}.eyebrow{font-size:11px;letter-spacing:2px;font-weight:700;color:var(--accent)}h1{font-size:clamp(32px,4vw,54px);line-height:1.08;letter-spacing:-2px;margin:15px 0}.intro>p:last-child{font-size:14px;line-height:1.7;color:var(--muted)}.cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}article{background:var(--surface);border:1px solid color-mix(in srgb,var(--muted) 12%,transparent);border-radius:20px;padding:24px;min-height:185px}.number{font-size:12px;color:var(--accent);font-weight:700}h2{font-size:19px;margin:24px 0 6px}article p{font-size:12px;color:var(--muted);margin:0 0 18px}.status{font-size:10px;color:var(--muted);border:1px solid color-mix(in srgb,var(--muted) 25%,transparent);border-radius:99px;padding:4px 8px}footer{display:flex;justify-content:space-between;gap:12px;margin-top:30px;font-size:11px;color:var(--muted)}@media(max-width:800px){aside{width:150px;padding:24px 12px}main{padding:24px}.cards{grid-template-columns:repeat(2,minmax(0,1fr))}.controls{flex-wrap:wrap}}@media(prefers-reduced-transparency:reduce){.shell,aside{background:var(--bg)}}@media(forced-colors:active){article,button,.pill{border:1px solid CanvasText}}
-</style>
+{#if revoking}<dialog bind:this={revokeDialog} oncancel={(event) => {event.preventDefault();closeRevoke();}} aria-labelledby="remove-title" aria-describedby="remove-copy"><div class="dialog-mark" aria-hidden="true">!</div><h2 id="remove-title">Remove {revoking.name}?</h2><p id="remove-copy">This device will lose its trusted connection. You will need to pair it again to reconnect.</p><div class="verify-actions"><button class="secondary" onclick={closeRevoke}>Keep device</button><button class="danger" onclick={() => { const id = revoking!.id; closeRevoke(); void command({action:'revoke',id}); }}>Remove device</button></div></dialog>{/if}

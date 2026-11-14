@@ -1,62 +1,330 @@
 package io.github.itisphoenix.crossdeck3
 
+import android.content.Intent
+import android.content.ActivityNotFoundException
+import android.app.NotificationManager
+import android.os.Build
+import android.provider.Settings
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.core.graphics.toColorInt
+import androidx.core.net.toUri
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+
+private data class Device(val id: String, val name: String, val address: String, val state: String, val trusted: Boolean)
+private data class Pairing(val id: String, val name: String, val code: String, val confirmed: Boolean, val seconds: Int)
+private data class Snapshot(val id: String, val name: String, val state: String, val devices: List<Device>, val pairing: Pairing?, val error: String?) {
+    companion object {
+        fun parse(json: String): Snapshot {
+            val root = JSONObject(json)
+            val devices = root.getJSONArray("devices").let { array -> (0 until array.length()).map { i ->
+                val d = array.getJSONObject(i)
+                Device(d.getString("id"), d.getString("name"), d.optString("address"), d.getString("state"), d.getBoolean("trusted"))
+            } }
+            val pairJson = root.optJSONObject("pairing")
+            val pairing = pairJson?.let { Pairing(it.getString("id"), it.getString("name"), it.getString("code"), it.optBoolean("local_confirmed"), it.optInt("expires_in_seconds")) }
+            val error = if (root.isNull("error")) null else root.optString("error").takeIf(String::isNotBlank)
+            return Snapshot(root.getString("device_id"), root.getString("name"), root.getString("state"), devices, pairing, error)
+        }
+    }
+}
+private data class Metrics(val small: Dp, val medium: Dp, val large: Dp, val card: Dp, val surface: Dp)
+private val LocalMetrics = staticCompositionLocalOf { Metrics(8.dp, 16.dp, 24.dp, 20.dp, 28.dp) }
+private val CrossDeckFont = FontFamily(Font(R.font.inter_variable, FontWeight.W400), Font(R.font.inter_variable, FontWeight.W500), Font(R.font.inter_variable, FontWeight.W600), Font(R.font.inter_variable, FontWeight.W700))
+private fun String.humanize() = when (this) {
+    "TrustedOffline" -> "Paired · offline"
+    "Discovering" -> "Looking nearby"
+    "Connecting" -> "Reconnecting"
+    "Pairing" -> "Verify both screens"
+    "Unpaired" -> "Not paired"
+    "Degraded" -> "Needs attention"
+    else -> replace(Regex("([a-z])([A-Z])"), "$1 $2").replace('_', ' ')
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val brand = JSONObject(assets.open("brand.json").bufferedReader().use { it.readText() })
-        val tokens = JSONObject(assets.open("tokens.json").bufferedReader().use { it.readText() })
+        val app = application as CrossDeckApplication
+        startForegroundService(Intent(this, ConnectionService::class.java))
         setContent {
             val systemDark = isSystemInDarkTheme()
-            var dark by remember { mutableStateOf(systemDark) }
-            var solid by remember { mutableStateOf(false) }
-            val palette = tokens.getJSONObject(if (dark) "dark" else "light")
-            fun color(key: String) = Color(android.graphics.Color.parseColor(palette.getString(key)))
-            val accent = Color(android.graphics.Color.parseColor(brand.getString("accent")))
-            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = accent, background = color("background"), surface = color("surface"), onSurface = color("text")) else lightColorScheme(primary = accent, background = color("background"), surface = color("surface"), onSurface = color("text"))) {
+            var darkOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
+            val dark = darkOverride ?: systemDark
+            var solid by rememberSaveable { mutableStateOf(false) }
+            val brand = remember { JSONObject(assets.open("brand.json").bufferedReader().use { it.readText() }) }
+            val tokens = remember { JSONObject(assets.open("tokens.json").bufferedReader().use { it.readText() }) }
+            val colors = tokens.getJSONObject(if (dark) "dark" else "light")
+            fun color(key: String) = Color(colors.getString(key).toColorInt())
+            val accent = Color(brand.getString("accent").toColorInt())
+            val metrics = remember(tokens) { Metrics(tokens.getJSONObject("spacing").getInt("small").dp, tokens.getJSONObject("spacing").getInt("medium").dp, tokens.getJSONObject("spacing").getInt("large").dp, tokens.getJSONObject("radius").getInt("card").dp, tokens.getJSONObject("radius").getInt("surface").dp) }
+            var snapshot by remember { mutableStateOf<Snapshot?>(null) }
+            DisposableEffect(snapshot?.state) {
+                if (snapshot?.state in setOf("Pairing", "Discovering")) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                onDispose { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            }
+            var error by remember { mutableStateOf<String?>(null) }
+            var tab by remember { mutableIntStateOf(2) }
+            var activityVisible by remember { mutableStateOf(false) }
+            var openedPairingWindow by remember { mutableStateOf(false) }
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_START) { activityVisible = true; openedPairingWindow = false }
+                    if (event == Lifecycle.Event.ON_STOP) activityVisible = false
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+            LaunchedEffect(Unit) {
+                while (isActive) {
+                    runCatching { withContext(Dispatchers.IO) { Snapshot.parse(app.snapshot()) } }.onSuccess { snapshot = it; error = null }.onFailure { error = it.message ?: "Unable to read device state" }
+                    delay(900)
+                }
+            }
+            LaunchedEffect(activityVisible, snapshot?.state) {
+                if (activityVisible && snapshot?.state == "Unpaired" && !openedPairingWindow) {
+                    openedPairingWindow = true
+                    runCatching { withContext(Dispatchers.IO) { app.command("""{"action":"discover"}""") } }
+                        .onFailure { error = it.message ?: "Could not start nearby pairing" }
+                }
+            }
+            CompositionLocalProvider(LocalMetrics provides metrics) {
+            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = accent, background = color("background"), surface = color("surface"), onSurface = color("text"), onSurfaceVariant = color("muted")) else lightColorScheme(primary = accent, background = color("background"), surface = color("surface"), onSurface = color("text"), onSurfaceVariant = color("muted"))) {
+                ProvideTextStyle(MaterialTheme.typography.bodyLarge.copy(fontFamily = CrossDeckFont)) {
                 Surface(Modifier.fillMaxSize(), color = color("background")) {
-                    Box(Modifier.fillMaxSize()) {
-                        // Blur only a decorative layer; content and labels stay sharp.
-                        if (!solid) Box(Modifier.padding(top = 60.dp).fillMaxWidth().height(220.dp).blur(48.dp).background(Brush.horizontalGradient(listOf(accent.copy(alpha = .3f), Color(0xFF93DACD).copy(alpha = .25f)))))
-                        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Text(brand.getString("name"), style = MaterialTheme.typography.labelLarge)
-                            Text("One space.\nBoth devices.", style = MaterialTheme.typography.displaySmall)
-                            SuggestionChip(onClick = {}, label = { Text("Not paired · M0 visual spike") })
-                            Text("Preview only. Features arrive in later milestones.", color = color("muted"))
-                            listOf("Clipboard" to "Text, images and history", "Files" to "Send and resume", "Screen" to "Mirror and control").forEach { (title, description) ->
-                                Surface(shape = RoundedCornerShape(tokens.getJSONObject("radius").getInt("card").dp), color = color("surface")) {
-                                    Column(Modifier.fillMaxWidth().padding(20.dp)) {
-                                        Text(title, style = MaterialTheme.typography.titleMedium)
-                                        Text(description, color = color("muted"))
-                                        Text("Not implemented", style = MaterialTheme.typography.labelSmall, color = color("muted"))
-                                    }
+                    Box {
+                        if (!solid) Box(Modifier.align(Alignment.TopEnd).size(220.dp).blur(54.dp).background(Brush.radialGradient(listOf(accent.copy(alpha = .22f), Color.Transparent))))
+                        Scaffold(containerColor = Color.Transparent, bottomBar = {
+                            NavigationBar {
+                                listOf("Link", "Deck", "Devices", "Settings").forEachIndexed { i, label ->
+                                    NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(listOf("⌂", "▦", "◉", "⚙")[i], style = MaterialTheme.typography.titleMedium) }, label = { Text(label) })
                                 }
                             }
-                            Spacer(Modifier.weight(1f))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                FilterChip(selected = dark, onClick = { dark = !dark }, label = { Text("Dark theme") })
-                                FilterChip(selected = solid, onClick = { solid = !solid }, label = { Text("Solid surfaces") })
+                        }) { padding ->
+                            when (tab) {
+                                0 -> LinkScreen(snapshot, error, color("surface"), color("muted"), Modifier.padding(padding))
+                                2 -> DevicesScreen(snapshot, error, app, color("surface"), color("muted"), Modifier.padding(padding))
+                                3 -> SettingsScreen(app, dark, darkOverride == null, solid, { darkOverride = it }, { darkOverride = null }, { solid = it }, Modifier.padding(padding))
+                                else -> SimpleScreen("Deck", Modifier.padding(padding))
                             }
-                            Text("Local first · No accounts · No telemetry", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
+                }
+            }
             }
         }
+    }
+}
+
+@Composable private fun LinkScreen(s: Snapshot?, loadError: String?, card: Color, muted: Color, modifier: Modifier = Modifier) {
+    val metrics = LocalMetrics.current
+    LazyColumn(modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(metrics.large), verticalArrangement = Arrangement.spacedBy(metrics.small * 2)) {
+        item {
+            Text("YOUR DEVICES", style = MaterialTheme.typography.labelLarge, color = muted)
+            Text("Link, without\nthe busywork.", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(14.dp))
+            Surface(color = card, shape = RoundedCornerShape(metrics.surface)) {
+                Row(Modifier.fillMaxWidth().padding(metrics.medium), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(metrics.small * 2)) {
+                    Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = .14f), shape = RoundedCornerShape(18.dp), modifier = Modifier.size(46.dp)) { Box(contentAlignment = Alignment.Center) { Text("↔", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge) } }
+                    Column(Modifier.weight(1f)) {
+                        Text(s?.state?.humanize() ?: "Starting securely", style = MaterialTheme.typography.titleMedium)
+                        Text(s?.name ?: "CrossDeck is loading", style = MaterialTheme.typography.bodyMedium, color = muted)
+                    }
+                    Text(if (s?.devices?.any { it.state == "Connected" } == true) "●" else "○", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleLarge)
+                }
+            }
+        }
+        if (loadError != null) item { MessageCard(loadError, card, muted) }
+        if (s?.error != null) item { MessageCard(s.error, card, muted) }
+        item { Text("YOUR LINK SPACE", style = MaterialTheme.typography.labelLarge, color = muted) }
+        items(listOf("Clipboard" to "Ready when the next milestone adds sync", "Files" to "Private device transfer is coming next", "Phone screen" to "Start a secure session when available")) { (title, description) ->
+            Surface(color = card, shape = RoundedCornerShape(metrics.card)) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = metrics.medium, vertical = metrics.medium), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text(title, style = MaterialTheme.typography.titleMedium); Text(description, style = MaterialTheme.typography.bodySmall, color = muted) }
+                    Text("Soon", style = MaterialTheme.typography.labelMedium, color = muted)
+                }
+            }
+        }
+        item { Text("Local first · Your trust keys stay on this phone", style = MaterialTheme.typography.labelSmall, color = muted) }
+    }
+}
+
+@Composable private fun DevicesScreen(s: Snapshot?, loadError: String?, app: CrossDeckApplication, card: Color, muted: Color, modifier: Modifier = Modifier) {
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    var revoking by remember { mutableStateOf<Device?>(null) }
+    var renameOpen by remember { mutableStateOf(false) }
+    var newName by remember(s?.name) { mutableStateOf(s?.name.orEmpty()) }
+    val context = LocalContext.current
+    val metrics = LocalMetrics.current
+    Box(modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(metrics.large), verticalArrangement = Arrangement.spacedBy(metrics.small * 2)) {
+        item { Text("Devices", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold); Text("Pair only after both screens show the same code.", color = muted) }
+        if (s != null) item {
+            Surface(color = card, shape = RoundedCornerShape(metrics.card)) {
+                Row(Modifier.fillMaxWidth().padding(metrics.medium), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) { Text("This phone", style = MaterialTheme.typography.labelMedium, color = muted); Text(s.name, style = MaterialTheme.typography.titleMedium) }
+                    TextButton(onClick = { newName = s.name; renameOpen = true }) { Text("Rename") }
+                }
+            }
+        }
+        item {
+            Button(enabled = !busy, onClick = { busy = true; failure = null; (context as ComponentActivity).lifecycleScope.launch { runCatching { withContext(Dispatchers.IO) { app.command("""{"action":"discover"}""") } }.onFailure { failure = it.message }.also { busy = false } } }, modifier = Modifier.fillMaxWidth().height(54.dp)) { Text(if (busy) "Searching nearby…" else "Find a device") }
+        }
+        if (loadError != null) item { MessageCard(loadError, card, muted) }
+        if (failure != null) item { MessageCard(failure!!, card, muted) }
+        if (s?.pairing != null) item {
+            val p = s.pairing
+            Surface(color = card, shape = RoundedCornerShape(metrics.surface)) {
+                Column(Modifier.fillMaxWidth().padding(metrics.large), verticalArrangement = Arrangement.spacedBy(metrics.small * 2)) {
+                    Text("Verify this device", style = MaterialTheme.typography.titleLarge)
+                    Text("Pairing with ${p.name}. Compare this number on both devices.", color = muted)
+                    Text(p.code, style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.primary)
+                    Text("Expires in ${p.seconds}s${if (p.confirmed) " · confirmed here" else " · waiting for your confirmation"}", color = muted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Button(enabled = !p.confirmed, onClick = { (context as ComponentActivity).lifecycleScope.launch { runCatching { withContext(Dispatchers.IO) { app.command(JSONObject().put("action", "confirm").put("id", p.id).toString()) } }.onFailure { failure = it.message } } }, modifier = Modifier.weight(1f)) { Text("Codes match") }
+                        OutlinedButton(onClick = { (context as ComponentActivity).lifecycleScope.launch { runCatching { withContext(Dispatchers.IO) { app.command(JSONObject().put("action", "reject").put("id", p.id).toString()) } }.onFailure { failure = it.message } } }) { Text("Reject") }
+                    }
+                    Text("The other device must confirm too. No data is shared until both sides agree.", style = MaterialTheme.typography.bodySmall, color = muted)
+                }
+            }
+        }
+        val devices = s?.devices.orEmpty()
+        if (s != null && devices.isEmpty()) item { MessageCard("No trusted devices yet. Keep both apps open and tap Find a device.", card, muted) }
+        items(devices, key = { it.id }) { d ->
+            Surface(color = card, shape = RoundedCornerShape(metrics.card)) {
+                Column(Modifier.fillMaxWidth().padding(metrics.medium), verticalArrangement = Arrangement.spacedBy(metrics.small)) {
+                    Text(d.name, style = MaterialTheme.typography.titleMedium)
+                    Text("${d.state.humanize()} · ${d.address.ifBlank { "Nearby" }}", color = muted)
+                    Text(if (d.trusted) "Trusted on this phone" else "Not trusted", style = MaterialTheme.typography.labelMedium, color = muted)
+                    if (d.trusted) TextButton(onClick = { revoking = d }) { Text("Revoke trust") }
+                    else Button(enabled = !busy, onClick = {
+                        busy = true
+                        failure = null
+                        (context as ComponentActivity).lifecycleScope.launch {
+                            runCatching { withContext(Dispatchers.IO) { app.command(JSONObject().put("action", "pair").put("id", d.id).toString()) } }
+                                .onFailure { failure = it.message }
+                                .also { busy = false }
+                        }
+                    }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Pair with ${d.name}" }) { Text("Pair device") }
+                }
+            }
+        }
+    }
+    revoking?.let { device -> AlertDialog(
+        onDismissRequest = { revoking = null },
+        title = { Text("Revoke ${device.name}?") },
+        text = { Text("This removes this phone’s saved trust and closes its active connection. You can pair again later.") },
+        confirmButton = { TextButton(onClick = { revoking = null; (context as ComponentActivity).lifecycleScope.launch { runCatching { withContext(Dispatchers.IO) { app.command(JSONObject().put("action", "revoke").put("id", device.id).toString()) } }.onFailure { failure = it.message } } }) { Text("Revoke device") } },
+        dismissButton = { TextButton(onClick = { revoking = null }) { Text("Keep trusted") } }
+    ) }
+    if (renameOpen) AlertDialog(
+        onDismissRequest = { renameOpen = false },
+        title = { Text("Name this phone") },
+        text = { OutlinedTextField(value = newName, onValueChange = { if (it.length <= 64) newName = it }, label = { Text("Device name") }, singleLine = true) },
+        confirmButton = { TextButton(enabled = newName.isNotBlank(), onClick = { (context as ComponentActivity).lifecycleScope.launch { runCatching { withContext(Dispatchers.IO) { app.command(JSONObject().put("action", "rename").put("name", newName).toString()) } }.onSuccess { renameOpen = false }.onFailure { failure = it.message } } }) { Text("Save name") } },
+        dismissButton = { TextButton(onClick = { renameOpen = false }) { Text("Cancel") } }
+    )
+    }
+}
+
+@Composable private fun MessageCard(text: String, card: Color, muted: Color) { val metrics = LocalMetrics.current; Surface(color = card, shape = RoundedCornerShape(metrics.card)) { Text(text, Modifier.fillMaxWidth().padding(metrics.medium), color = muted) } }
+@Composable private fun SimpleScreen(title: String, modifier: Modifier = Modifier) { Column(modifier.fillMaxSize().statusBarsPadding().padding(LocalMetrics.current.large), verticalArrangement = Arrangement.Center) { Text(title, style = MaterialTheme.typography.headlineLarge); Text("This space is being built after secure pairing.", color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+
+@Composable private fun SettingsScreen(app: CrossDeckApplication, dark: Boolean, followsSystem: Boolean, solid: Boolean, setDark: (Boolean) -> Unit, followSystem: () -> Unit, setSolid: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val metrics = LocalMetrics.current
+    var nearbyStatus by remember { mutableStateOf(app.nearbyStatus()) }
+    val notificationManager = remember { context.getSystemService(NotificationManager::class.java) }
+    var notificationPermissionGranted by remember { mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
+    var notificationsEnabled by remember { mutableStateOf(notificationManager.areNotificationsEnabled() && notificationPermissionGranted) }
+    var notificationRequestAttempted by rememberSaveable { mutableStateOf(false) }
+    val nearbyPermissions = remember { arrayOf(android.Manifest.permission.BLUETOOTH_SCAN, android.Manifest.permission.BLUETOOTH_ADVERTISE, android.Manifest.permission.BLUETOOTH_CONNECT) }
+    val nearbyPermissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        if (result.values.all { it }) context.startForegroundService(Intent(context, ConnectionService::class.java).setAction(ConnectionService.ACTION_REFRESH_NEARBY))
+        else app.setNearbyStatus("Nearby device permission was not granted")
+    }
+    val notificationPermissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notificationRequestAttempted = true
+        notificationPermissionGranted = granted
+        notificationsEnabled = granted && notificationManager.areNotificationsEnabled()
+    }
+    LaunchedEffect(app) {
+        while (isActive) {
+            nearbyStatus = app.nearbyStatus()
+            notificationPermissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            notificationsEnabled = notificationManager.areNotificationsEnabled() && notificationPermissionGranted
+            delay(900)
+        }
+    }
+    Column(modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(metrics.large), verticalArrangement = Arrangement.spacedBy(metrics.medium)) {
+        Text("Settings", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
+        Text("Appearance", style = MaterialTheme.typography.titleLarge)
+        Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Dark theme"); Text("Use darker surfaces", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }; Switch(checked = dark, onCheckedChange = setDark) }
+        TextButton(onClick = followSystem, enabled = !followsSystem) { Text(if (followsSystem) "Following device theme" else "Use device theme") }
+        Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Solid surfaces"); Text("Reduce decorative transparency", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }; Switch(checked = solid, onCheckedChange = setSolid) }
+        Text("CrossDeck reconnects automatically after Android has rejoined WiFi. Radio setup can take a few seconds.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Nearby discovery", style = MaterialTheme.typography.titleLarge)
+        Text("Optional Bluetooth scan and advertisement carry only the generic CrossDeck service ID. They never identify or trust a device; encrypted pairing still needs both screens.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(nearbyStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedButton(onClick = {
+            if (nearbyPermissions.all { context.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }) context.startForegroundService(Intent(context, ConnectionService::class.java).setAction(ConnectionService.ACTION_REFRESH_NEARBY))
+            else nearbyPermissionRequest.launch(nearbyPermissions)
+        }, modifier = Modifier.fillMaxWidth()) { Text(if (nearbyStatus == "Nearby discovery active") "Refresh nearby discovery" else "Enable nearby discovery") }
+        if (nearbyStatus == "Bluetooth is off") OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }, modifier = Modifier.fillMaxWidth()) { Text("Open Bluetooth settings") }
+        Text("Android and some phone makers limit background work. These links open system settings; CrossDeck cannot change those permissions for you.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("CrossDeck uses a quiet persistent notification to show its background connection status. Android 13 and later needs notification permission for it to appear in the notification shade.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Connection notification: ${if (notificationsEnabled) "enabled" else if (!notificationPermissionGranted) "permission not granted" else "disabled in system settings"}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedButton(onClick = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationPermissionGranted && !notificationRequestAttempted) {
+                notificationPermissionRequest.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                try { context.startActivity(intent) }
+                catch (_: ActivityNotFoundException) { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) }
+            }
+        }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationPermissionGranted && !notificationRequestAttempted) "Allow notifications" else "Notification settings")
+        }
+        OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }, modifier = Modifier.fillMaxWidth()) { Text("Review battery restrictions") }
+        OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) }, modifier = Modifier.fillMaxWidth()) { Text("Notifications and app permissions") }
+        Text("For automatic startup, check your phone maker’s Autostart setting if available. Its location and behavior vary by model.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }

@@ -1,1 +1,7 @@
-//! Reserved architecture boundary for transport. No feature implementation in M0.
+//! Pinned mutual TLS; unknown certificates require explicit session-layer pairing.
+mod tcp;
+mod tls;
+pub use tcp::*;
+mod channel;
+pub use channel::{Channel, Request};
+pub use tls::*;

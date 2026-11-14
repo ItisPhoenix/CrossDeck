@@ -2,7 +2,7 @@
 
 Scope: this directory is v3; parent repository also contains v2. Do not alter v2.
 Read STATUS.md, DECISIONS.md and the master build prompt before continuing.
-Work one milestone at a time. Current authorization ends after M0; do not start M1.
+Work one milestone at a time. Current authorization includes M1; do not start M2.
 Use Rust core, Tauri 2/Svelte 5 Windows shell, Kotlin/Compose Android shell.
 Keep brand metadata in brand.json and shared design values in design/tokens.json.
 Verify actual package versions, signatures and licenses from official sources before use.

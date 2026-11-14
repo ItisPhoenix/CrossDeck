@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-protocol = { path = "../crates/protocol", version = "=3.0.0-m0" }
+protocol = { path = "../crates/protocol", version = "=3.0.0-m1" }
 quinn.workspace = true
 tokio.workspace = true
 rcgen.workspace = true

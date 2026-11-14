@@ -1,7 +1,7 @@
 # Status
 
 M0: ACCEPTED — foundations and exploratory spikes, with documented prototype pivots.
-M1–M9: not started; outside current authorization.
+M1: authorized and in progress. M2–M9: outside current authorization.
 
 ## M0 checklist
 - [x] Tool preflight and idempotent bootstrap; repeat run and CheckOnly passed
@@ -82,4 +82,65 @@ its commit skips duplicate Actions. No implementation changes follow that passin
 
 M0 had a preliminary CI push before the owner's one-push-per-milestone instruction.
 Future milestones keep intermediate commits local and push branch + tag together once.
-M1 remains unauthorized and unstarted.
+At M0 closeout, M1 had not been started; the owner subsequently authorized it.
+
+## M1 — implemented locally; OS acceptance in progress
+
+M2 is not authorized. No M1 tag or remote push has been made.
+
+- Implemented: identity, encrypted SQLite trust, mutual QUIC/TCP TLS, mDNS/subnet/cache
+  discovery, anonymous optional BLE nudge, bilateral numeric comparison, revoke, retries,
+  native lifecycle, tray/autostart, OS key protection and both device-management UIs.
+- Real Moto + Windows: matching codes; 3 pairing actions; one-sided approval stayed
+  untrusted; revoke removed trust on both. No clipboard/files/media/Deck feature claimed.
+- 20 real Windows app process restarts: zero taps; p95 1473 ms, max 3394 ms. This is
+  process-restart evidence, not a claim that a physical PC reboot has already passed.
+- 20 real Moto WiFi cycles with USB control: zero taps; callback-relative p95 621 ms,
+  max 624 ms. Radio-inclusive p95 4715 ms, max 4744 ms. Two callbacks arrived after
+  authenticated connection (175 ms / 1 ms); signed timing is retained, not discarded.
+- Owner delegated best timing boundary after seeing both figures: <2 s once the native
+  network is available, with the inclusive radio-association miss explicitly documented.
+- Automated fault test: QUIC unavailable -> real mutual-TLS TCP fallback; trusted peer
+  moved to 127.0.0.2 and reconnected automatically under 2 s; pins/trust retained; revoke
+  persisted. This is real-socket loopback IP-change evidence, not a physical LAN DHCP test.
+- Android assemble/lint and both native ABIs/generated UniFFI passed. Notification
+  permission setup is explicit; default user/OS restrictions remain guided, not bypassed.
+- Long external gap: Android recorded a system foreground kill (not a CrossDeck crash);
+  opening it restored the same trust, core connected in 500 ms. Explicit OS/user stops
+  are not circumvented. No permanent-background guarantee is claimed against OS policy.
+
+### Remaining acceptance / resume checklist
+
+1. Freeze latest builds and install the Android setup/permission UI update.
+2. User confirmed work saved and allowed phone reboot and PC sleep/restart; user will
+   perform OS unlock/wake. Do not automate authentication or force-close unsaved apps.
+3. Verify physical phone boot auto-start/trust restore with no CrossDeck taps; retrieve
+   its private *timing journal only*, never protected keys or database payloads.
+4. Verify actual PC suspend/resume via PowerWatcher journal and authenticated resume
+   probe; verify PC restart autostart/trust after normal user sign-in. Source and timing
+   data are checkpointed before interrupting this PC.
+5. Finish local build/lint/security/UI review, update exact evidence, then milestone
+   commit `M1: Identity, pairing, discovery, auto-reconnect`, tag `v3.0.0-m1`, one atomic
+   branch-and-tag push. Keep intermediate commits local. M2 stays untouched.
+
+Raw diagnostics are ignored under artifacts/ or app-private data. Sanitized timing
+results: docs/results/m1-live-acceptance.json. One unrelated untracked root icon.png
+has uncertain provenance; preserve it and do not include it merely to clean Git status.
+
+Physical Moto reboot verified after manual OS unlock, with CrossDeck left closed: BOOT_COMPLETED started connected-device FGS, persistent trust restored, core connected in222ms (81ms after recorded callback). Receiver process/bootstrap trace was4332ms; not hidden. Native WiFi-ready logging is being separated from generic BLE/network wake hints before final callback-relative percentile reporting. Own notification permission granted via the app's explicit system prompt; Settings status verified enabled.
+
+### Latest pre-PC-sleep checkpoint
+
+- Clean WiFi-only series (USB MTP/debug, no alternate USB LAN): 20/20 zero-tap cycles;
+  native IPv4-ready callback p95 704 ms; inclusive radio p95 8240 ms, max 9309 ms.
+  Earlier 621/4715 figures are superseded by this source-disambiguated series.
+- Original USB Ready For mode restored after testing. Phone notification permission
+  granted through the explicit app/system prompt; enabled status verified.
+- Actual phone reboot passed without opening CrossDeck: boot receiver -> foreground
+  service -> same trust -> authenticated connection. Core 222 ms / callback 81 ms;
+  cold OS/process bootstrap trace 4332 ms is reported separately, not omitted.
+- User confirmed saved work and explicitly allowed phone reboot and PC suspend/restart.
+  Next: physical S3 sleep/wake, verify journal resumed -> resume_verified/connected;
+  then actual PC reboot/sign-in, verify Run autostart and same trust with no app taps.
+- Source checks and build evidence are under ignored artifacts/. Final milestone tag
+  and the sole combined branch/tag push remain pending OS acceptance.
