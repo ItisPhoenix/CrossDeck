@@ -1,0 +1,8 @@
+{
+  "name": "CrossDeck 3.0",
+  "shortName": "CrossDeck",
+  "windowsId": "io.github.itisphoenix.crossdeck3",
+  "androidId": "io.github.itisphoenix.crossdeck3",
+  "repository": "https://github.com/ItisPhoenix/CrossDeck",
+  "accent": "#4568DC"
+}

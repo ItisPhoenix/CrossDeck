@@ -1,0 +1,23 @@
+{
+  "name": "crossdeck-windows",
+  "version": "3.0.0-m0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node ../../scripts/sync-config.mjs && vite --host 127.0.0.1",
+    "build": "node ../../scripts/sync-config.mjs && vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "tauri": "tauri",
+    "test": "node --test ../../scripts/config.test.mjs"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.1",
+    "@tauri-apps/cli": "2.12.4",
+    "svelte": "5.57.3",
+    "typescript": "6.0.3",
+    "svelte-check": "4.7.8",
+    "tailwindcss": "4.3.5",
+    "@tailwindcss/vite": "4.3.5",
+    "vite": "8.3.8"
+  }
+}

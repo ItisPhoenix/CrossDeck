@@ -1,0 +1,92 @@
+name: CrossDeck 3 M0
+on:
+  push:
+    branches: [crossdeck-3.0]
+    paths: ['Crossdeck 3.0/**', '.github/workflows/crossdeck3-m0.yml']
+  pull_request:
+    paths: ['Crossdeck 3.0/**', '.github/workflows/crossdeck3-m0.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: pwsh
+    working-directory: Crossdeck 3.0
+jobs:
+  foundations:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.22.1'
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: microsoft
+          java-version: '17'
+      - name: Rust toolchain
+        run: rustup show
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked
+      - name: Loopback benchmark artifact (not a LAN performance gate)
+        run: |
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          cargo xtask bench 1000 | Set-Content artifacts/quic-loopback.json
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Dependency security and licenses
+        run: |
+          cargo install cargo-deny --version 0.20.2 --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo install cargo-audit --version 0.23.0 --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo deny check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo audit
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo deny --manifest-path apps/windows/src-tauri/Cargo.toml --config deny.toml --target x86_64-pc-windows-msvc check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo audit --file apps/windows/src-tauri/Cargo.lock
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pwsh -File scripts/bootstrap.ps1 -SelfTest
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo metadata --format-version 1 --locked | Set-Content artifacts/dependencies.json
+          node scripts/sbom.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Windows shell
+        working-directory: Crossdeck 3.0/apps/windows
+        run: |
+          npm ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run tauri build -- --no-bundle
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Android SDK
+        run: |
+          $sdkmanager = Join-Path $env:ANDROID_HOME 'cmdline-tools/latest/bin/sdkmanager.bat'
+          $packages = @('platforms;android-37.0', 'build-tools;37.0.0')
+          if ((Get-Content $sdkmanager -Raw) -match 'Android CLI') { $packages = $packages | ForEach-Object { $_.Replace(';', '/') } }
+          & $sdkmanager @packages
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Android APK and lint
+        working-directory: Crossdeck 3.0/apps/android
+        run: ./gradlew.bat :app:assembleDebug :app:lintDebug --no-daemon
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crossdeck3-m0-unsigned
+          path: |
+            Crossdeck 3.0/artifacts/
+            Crossdeck 3.0/apps/windows/src-tauri/target/release/crossdeck-windows.exe
+            Crossdeck 3.0/apps/android/app/build/outputs/apk/debug/*.apk
+            Crossdeck 3.0/apps/android/app/build/reports/lint-results-debug.*
+          if-no-files-found: error

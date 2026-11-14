@@ -1,0 +1,16 @@
+import { readFileSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { resolve, dirname } from 'node:path';
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const brand = JSON.parse(readFileSync(resolve(root, 'brand.json'), 'utf8'));
+if (!/^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/.test(brand.androidId) || !/^[a-z][a-z0-9.-]+$/.test(brand.windowsId)) throw Error('Invalid package identifier');
+if (!/^#[0-9a-f]{6}$/i.test(brand.accent) || !brand.name.trim()) throw Error('Invalid brand');
+const configPath = resolve(root, 'apps/windows/src-tauri/tauri.conf.json');
+const config = JSON.parse(readFileSync(configPath, 'utf8'));
+config.productName = brand.name;
+config.identifier = brand.windowsId;
+config.app.windows[0].title = `${brand.name} · M0 spike`;
+writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n');
+const assets = resolve(root, 'apps/android/app/src/main/assets');
+mkdirSync(assets, { recursive: true });
+for (const [source, target] of [['brand.json', 'brand.json'], ['design/tokens.json', 'tokens.json']]) copyFileSync(resolve(root, source), resolve(assets, target));

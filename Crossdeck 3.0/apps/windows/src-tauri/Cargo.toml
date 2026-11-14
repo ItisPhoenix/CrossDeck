@@ -1,0 +1,14 @@
+[package]
+name = "crossdeck-windows"
+version = "3.0.0-m0"
+edition = "2024"
+license = "MIT"
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+tauri = { version = "=2.12.5", features = [] }
+window-vibrancy = "=0.8.1"

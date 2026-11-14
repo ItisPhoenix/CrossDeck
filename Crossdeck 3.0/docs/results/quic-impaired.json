@@ -1,0 +1,12 @@
+{
+  "jitter_ms": 2,
+  "loss_percent": 1,
+  "mode": "loopback UDP relay; deterministic per-packet loss and serial jitter",
+  "rtt": {
+    "max_ms": 248.0906,
+    "p50_ms": 31.2014,
+    "p95_ms": 47.198499999999996,
+    "p99_ms": 217.9776,
+    "samples": 100
+  }
+}
