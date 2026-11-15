@@ -54,7 +54,7 @@ pub async fn request(
     connection: &transport::Channel,
     message: &Message,
 ) -> Result<Message, String> {
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
         decode(&connection.request(encode(message)?).await?)
     })
     .await

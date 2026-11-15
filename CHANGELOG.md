@@ -5,14 +5,16 @@
 Milestone 2: Real-time bidirectional clipboard synchronization, encrypted history, search, and privacy protection.
 - Bidirectional synchronization for Text, HTML, URLs, Images (`PNG`, `CF_DIBV5`, `CF_DIB`, `FileProvider`), and Files/Folders (`CF_HDROP`).
 - Image format priority over plain text on Windows to eliminate misdetection of copied images with URLs/alt text.
-- Encrypted SQLite clipboard history with AES-256-GCM row encryption and Postcard binary serialization; previews and search index encrypted at rest with zero plaintext on disk.
+- Encrypted SQLite clipboard history with AES-256-GCM row encryption and Postcard binary serialization; previews and search index encrypted at rest with zero plaintext on disk; transactional lossless migration (`migrate_legacy_previews`) with rollback protection and `VACUUM` WAL purge.
 - Safe Unicode handling via `safe_truncate_chars` preventing panics on character boundary slicing across multilingual and emoji strings.
 - Full-text search and filtering across clips with instant item pinning, deletion, and selective clearing.
 - Sensitive content protection: Luhn algorithm credit card filtering and Windows privacy flags (`CanIncludeInClipboardHistory`, `ExcludeClipboardContentFromMonitorProcessing`).
 - Android privacy sanitization: completely removed raw clipboard text and image contents from Android logcat logs.
+- Android concurrency: replaced global mutex in `CrossDeckApplication.kt` with lock-free double-checked reads and fine-grained init locking, unblocking concurrent clipboard waits.
 - Echo loop prevention: bidirectional `EchoDetector` with bounded LRU caches (500 items), Windows local write hash suppression, and Android label/timestamp suppression.
-- High-throughput queueing: 10,000-capacity `clipboard_rx_queue` with `Condvar` instant wakeup eliminates lost updates during bursts or background polling delays.
+- High-throughput queueing & backpressure: 20,000-capacity bounded `clipboard_rx_queue` with dual `Condvar` signaling and explicit backpressure timeout errors, eliminating item loss during bursts beyond 10,000 items.
 - Windows image decoding & conversion: native Windows Imaging Component (WIC) PNG/JPEG to 32-bit BGRA DIB conversion and DIB-to-BMP `BITMAPFILEHEADER` generation for universal paste support (Paint, Word, Discord, browsers, Android).
+- Windows transport reliability: safe port range probing avoiding Hyper-V dynamic port exclusion collisions (`WSAEACCES` 10013) and 15-second frame timeouts for large image transfers.
 - Windows UI layout fix: resolved flexbox container overflow where main content extended outside the window bounds; pinned sidebar navigation and responsive truncation.
 - 10,000-item soak test passed with 0 losses, 0 duplicates, and 0 echo loops.
 - Real hardware acceptance passed on Moto g85 5G + Windows 11 PC (PC->Phone: 491 ms, Phone->PC: 184 ms, sensitive filter: 100% blocked).

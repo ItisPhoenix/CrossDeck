@@ -121,3 +121,9 @@ Extends the control channel with message tag 5 for authenticated bidirectional c
 - On Android, `ConnectionService` labels applied clips with `"CrossDeck"` and tracks `lastAppliedTime` (5-second suppression window).
 - HLC causality guarantees monotonic time progression even across clock skews between paired devices.
 
+### Bounded backpressure & transport timeouts
+- Incoming remote clipboard items are held in an in-memory queue with bounded capacity of 20,000 items.
+- Producers wait on `clipboard_rx_space_condvar` when the queue reaches capacity. If space is not cleared within 5 seconds, an explicit backpressure error is returned, preventing silent FIFO item drops.
+- Microsecond consumer notifications are delivered via `clipboard_rx_condvar.notify_one()`.
+- QUIC bidirectional stream frame reads for clipboard payloads timeout after 15 seconds, supporting multi-megabyte image transfers under heavy system load.
+

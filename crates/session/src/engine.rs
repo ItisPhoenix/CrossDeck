@@ -47,6 +47,7 @@ pub struct Engine {
     hlc: Mutex<clipboard::HybridClock>,
     clipboard_rx_queue: Mutex<std::collections::VecDeque<clipboard::ClipboardItem>>,
     clipboard_rx_condvar: std::sync::Condvar,
+    clipboard_rx_space_condvar: std::sync::Condvar,
     on_clipboard_rx: Mutex<Option<ClipboardRxCallback>>,
     endpoint: quinn::Endpoint,
     policy: Arc<RwLock<transport::Policy>>,
@@ -132,28 +133,50 @@ impl Engine {
         }));
         let (tcp_listener, endpoint, listening_port) = if port == 0 {
             let mut attempts = 0;
+            let mut seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or(12345)
+                ^ (std::process::id() << 16);
             loop {
                 attempts += 1;
-                let dummy_udp = std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0))
-                    .map_err(|e| format!("UDP probe: {e}"))?;
-                let candidate_port = dummy_udp.local_addr().map_err(|e| e.to_string())?.port();
-                drop(dummy_udp);
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let offset = (seed >> 16) as u16 % 7000;
+                let candidate_port = 42000 + offset;
 
-                match tokio::net::TcpListener::bind((
+                // Bind TCP on safe unreserved candidate port (outside Windows Hyper-V dynamic exclusion ranges)
+                let tcp = match tokio::net::TcpListener::bind((
                     std::net::Ipv4Addr::UNSPECIFIED,
                     candidate_port,
                 ))
                 .await
                 {
-                    Ok(listener) => {
-                        match transport::endpoint(&identity, policy.clone(), candidate_port) {
-                            Ok(ep) => break (listener, ep, candidate_port),
-                            Err(_) if attempts < 30 => continue,
-                            Err(e) => return Err(e),
-                        }
-                    }
-                    Err(_) if attempts < 30 => continue,
+                    Ok(t) => t,
+                    Err(_) if attempts < 100 => continue,
                     Err(e) => return Err(format!("TCP fallback listener: {e}")),
+                };
+
+                // Verify UDP can also bind this candidate port
+                let udp_ok =
+                    std::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, candidate_port))
+                        .is_ok();
+                if !udp_ok {
+                    drop(tcp);
+                    if attempts < 100 {
+                        continue;
+                    }
+                    return Err(format!(
+                        "Could not find mutual TCP/UDP ephemeral port after {attempts} attempts"
+                    ));
+                }
+
+                match transport::endpoint(&identity, policy.clone(), candidate_port) {
+                    Ok(ep) => break (tcp, ep, candidate_port),
+                    Err(_) if attempts < 100 => {
+                        drop(tcp);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
                 }
             }
         } else {
@@ -184,6 +207,7 @@ impl Engine {
         let hlc = Mutex::new(clipboard::HybridClock::now(&identity.device_id));
         let clipboard_rx_queue = Mutex::new(std::collections::VecDeque::with_capacity(1000));
         let clipboard_rx_condvar = std::sync::Condvar::new();
+        let clipboard_rx_space_condvar = std::sync::Condvar::new();
         let on_clipboard_rx = Mutex::new(None);
         let engine = Arc::new(Self {
             identity,
@@ -194,6 +218,7 @@ impl Engine {
             hlc,
             clipboard_rx_queue,
             clipboard_rx_condvar,
+            clipboard_rx_space_condvar,
             on_clipboard_rx,
             endpoint,
             policy,
@@ -454,18 +479,69 @@ impl Engine {
     pub fn echo_detector(&self) -> Arc<Mutex<clipboard::EchoDetector>> {
         self.echo_detector.clone()
     }
-    pub fn poll_latest_remote_clipboard(&self) -> Option<clipboard::ClipboardItem> {
-        self.clipboard_rx_queue.lock().ok()?.pop_front()
+    pub const CLIPBOARD_QUEUE_CAPACITY: usize = 20_000;
+
+    pub fn push_clipboard_rx(
+        &self,
+        item: clipboard::ClipboardItem,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let mut queue = self
+            .clipboard_rx_queue
+            .lock()
+            .map_err(|_| "clipboard queue mutex poisoned")?;
+        let start = Instant::now();
+        while queue.len() >= Self::CLIPBOARD_QUEUE_CAPACITY {
+            if self.stopped.load(Ordering::Acquire) {
+                return Err("engine stopped".into());
+            }
+            let elapsed = start.elapsed();
+            if elapsed >= timeout {
+                return Err(format!(
+                    "clipboard queue backpressure timeout ({:?}): capacity {} reached",
+                    timeout,
+                    Self::CLIPBOARD_QUEUE_CAPACITY
+                ));
+            }
+            let remaining = timeout - elapsed;
+            let (guard, wait_res) = self
+                .clipboard_rx_space_condvar
+                .wait_timeout(queue, remaining)
+                .map_err(|_| "clipboard queue mutex poisoned")?;
+            queue = guard;
+            if wait_res.timed_out() && queue.len() >= Self::CLIPBOARD_QUEUE_CAPACITY {
+                return Err(format!(
+                    "clipboard queue backpressure timeout ({:?}): capacity {} reached",
+                    timeout,
+                    Self::CLIPBOARD_QUEUE_CAPACITY
+                ));
+            }
+        }
+        if self.stopped.load(Ordering::Acquire) {
+            return Err("engine stopped".into());
+        }
+        queue.push_back(item);
+        self.clipboard_rx_condvar.notify_all();
+        Ok(())
     }
+
+    pub fn poll_latest_remote_clipboard(&self) -> Option<clipboard::ClipboardItem> {
+        let mut queue = self.clipboard_rx_queue.lock().ok()?;
+        let item = queue.pop_front()?;
+        self.clipboard_rx_space_condvar.notify_one();
+        Some(item)
+    }
+
     pub fn wait_latest_remote_clipboard(
         &self,
         timeout_ms: u32,
     ) -> Option<clipboard::ClipboardItem> {
         let mut queue = self.clipboard_rx_queue.lock().ok()?;
         if let Some(item) = queue.pop_front() {
+            self.clipboard_rx_space_condvar.notify_one();
             return Some(item);
         }
-        if timeout_ms == 0 {
+        if timeout_ms == 0 || self.stopped.load(Ordering::Acquire) {
             return None;
         }
         let (guard, _) = self
@@ -473,7 +549,9 @@ impl Engine {
             .wait_timeout(queue, Duration::from_millis(timeout_ms as u64))
             .ok()?;
         let mut queue = guard;
-        queue.pop_front()
+        let item = queue.pop_front()?;
+        self.clipboard_rx_space_condvar.notify_one();
+        Some(item)
     }
     pub fn on_clipboard(&self, callback: Arc<dyn Fn(clipboard::ClipboardItem) + Send + Sync>) {
         if let Ok(mut rx) = self.on_clipboard_rx.lock() {
@@ -522,8 +600,8 @@ impl Engine {
         let mut send_errors = 0;
         for ch in &channels {
             if let Err(e) = wire::request(ch, &Message::Clipboard { item: item.clone() }).await {
+                eprintln!("broadcast_clipboard wire::request error: {}", e);
                 send_errors += 1;
-                let _ = e;
             }
         }
         if !channels.is_empty() && send_errors == channels.len() {
@@ -537,6 +615,8 @@ impl Engine {
         self.record("stopped");
         self.stopped.store(true, Ordering::Release);
         self.endpoint.close(0u32.into(), b"stopped");
+        self.clipboard_rx_condvar.notify_all();
+        self.clipboard_rx_space_condvar.notify_all();
         if let Ok(mut d) = self.discovery.lock() {
             d.take();
         }
@@ -939,9 +1019,25 @@ impl Engine {
             let request =
                 match tokio::time::timeout(Duration::from_millis(500), connection.accept()).await {
                     Err(_) => continue,
-                    Ok(result) => result?,
+                    Ok(Ok(req)) => req,
+                    Ok(Err(e)) => {
+                        eprintln!("connection.accept() error on peer {}: {}", id, e);
+                        return Err(e);
+                    }
                 };
-            match wire::decode(request.bytes())? {
+            let decoded = match wire::decode(request.bytes()) {
+                Ok(msg) => msg,
+                Err(e) => {
+                    eprintln!(
+                        "wire::decode error on peer {} (bytes len {}): {}",
+                        id,
+                        request.bytes().len(),
+                        e
+                    );
+                    return Err(e);
+                }
+            };
+            match decoded {
                 Message::Approval { accepted: true } => {
                     if let Some(peer) = self
                         .inner
@@ -976,12 +1072,14 @@ impl Engine {
                             clock.tick(Some(&item.hlc));
                         }
                         let _ = self.clipboard_store.save_item(&item);
-                        if let Ok(mut queue) = self.clipboard_rx_queue.lock() {
-                            if queue.len() >= 10_000 {
-                                queue.pop_front();
-                            }
-                            queue.push_back(item.clone());
-                            self.clipboard_rx_condvar.notify_all();
+                        if let Err(e) =
+                            self.push_clipboard_rx(item.clone(), Duration::from_secs(10))
+                        {
+                            eprintln!(
+                                "clipboard rx queue backpressure rejected item {}: {}",
+                                item.id, e
+                            );
+                            return Err(e);
                         }
                         let cb = self.on_clipboard_rx.lock().ok().and_then(|g| g.clone());
                         if let Some(cb) = cb {
@@ -1410,6 +1508,14 @@ mod tests {
             b_seen_ids_clone.lock().unwrap().insert(item.id);
         }));
 
+        let b_drain = b.clone();
+        let drain_thread = std::thread::spawn(move || {
+            while !b_drain.stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                while b_drain.poll_latest_remote_clipboard().is_some() {}
+                let _ = b_drain.wait_latest_remote_clipboard(50);
+            }
+        });
+
         let total_items = 10_000usize;
         let mut text_latencies = Vec::with_capacity(1000);
 
@@ -1590,5 +1696,114 @@ mod tests {
 
         a.shutdown();
         b.shutdown();
+        let _ = drain_thread.join();
+    }
+
+    #[tokio::test]
+    async fn test_clipboard_queue_bounded_backpressure_and_burst_beyond_10k() {
+        let dir = directory("queue-burst-test");
+        let engine = Engine::start(&dir, "BurstNode".into(), "windows".into(), [88; 32], 0)
+            .await
+            .unwrap();
+
+        // 1. Fill queue to capacity (10,000 items)
+        for i in 0..Engine::CLIPBOARD_QUEUE_CAPACITY {
+            let item = clipboard::new_clipboard_item(
+                "BurstNode",
+                clipboard::HybridClock::now("BurstNode"),
+                clipboard::ClipboardPayload::Text(format!("Queue fill item #{}", i)),
+            );
+            engine
+                .push_clipboard_rx(item, Duration::from_millis(50))
+                .expect("Initial items must fit within capacity");
+        }
+
+        // 2. Verify explicit backpressure failure when queue is full and timeout expires
+        let overflow_item = clipboard::new_clipboard_item(
+            "BurstNode",
+            clipboard::HybridClock::now("BurstNode"),
+            clipboard::ClipboardPayload::Text("Overflow item".into()),
+        );
+        let push_err = engine.push_clipboard_rx(overflow_item, Duration::from_millis(20));
+        assert!(
+            push_err.is_err(),
+            "Push must fail with explicit backpressure error when queue is full"
+        );
+        assert!(
+            push_err.unwrap_err().contains("backpressure timeout"),
+            "Error must explicitly identify backpressure timeout"
+        );
+
+        // 3. Drain all 10,000 items and verify exact FIFO deterministic order
+        for i in 0..Engine::CLIPBOARD_QUEUE_CAPACITY {
+            let popped = engine.poll_latest_remote_clipboard();
+            assert!(popped.is_some(), "Item #{} must be retrievable", i);
+            let item = popped.unwrap();
+            match item.payload {
+                clipboard::ClipboardPayload::Text(t) => {
+                    assert_eq!(t, format!("Queue fill item #{}", i));
+                }
+                _ => panic!("wrong payload"),
+            }
+        }
+        assert!(engine.poll_latest_remote_clipboard().is_none());
+
+        // 4. Test concurrent burst beyond queue capacity (22,500 items > 20,000 capacity) with background consumer
+        let total_burst = 22_500usize;
+        let engine_clone = engine.clone();
+        let consumed_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let consumed_clone = consumed_count.clone();
+
+        let consumer_thread = std::thread::spawn(move || {
+            let mut expected_index = 0usize;
+            while expected_index < total_burst {
+                while let Some(item) = engine_clone.poll_latest_remote_clipboard() {
+                    match item.payload {
+                        clipboard::ClipboardPayload::Text(t) => {
+                            assert_eq!(t, format!("Burst item #{}", expected_index));
+                        }
+                        _ => panic!("unexpected payload"),
+                    }
+                    expected_index += 1;
+                    consumed_clone.fetch_add(1, Ordering::Relaxed);
+                    if expected_index >= total_burst {
+                        return;
+                    }
+                }
+                if let Some(item) = engine_clone.wait_latest_remote_clipboard(50) {
+                    match item.payload {
+                        clipboard::ClipboardPayload::Text(t) => {
+                            assert_eq!(t, format!("Burst item #{}", expected_index));
+                        }
+                        _ => panic!("unexpected payload"),
+                    }
+                    expected_index += 1;
+                    consumed_clone.fetch_add(1, Ordering::Relaxed);
+                } else if expected_index >= total_burst {
+                    break;
+                }
+            }
+        });
+
+        // Producer bursts 22,500 items with backpressure waiting for space
+        for i in 0..total_burst {
+            let item = clipboard::new_clipboard_item(
+                "BurstNode",
+                clipboard::HybridClock::now("BurstNode"),
+                clipboard::ClipboardPayload::Text(format!("Burst item #{}", i)),
+            );
+            engine
+                .push_clipboard_rx(item, Duration::from_secs(5))
+                .expect("Backpressure must allow progress as consumer drains");
+        }
+
+        consumer_thread.join().unwrap();
+        assert_eq!(
+            consumed_count.load(Ordering::Relaxed),
+            total_burst,
+            "All 22,500 items must be received deterministically with zero loss"
+        );
+
+        engine.shutdown();
     }
 }

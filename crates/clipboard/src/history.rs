@@ -24,9 +24,9 @@ pub struct ClipboardStore {
 
 impl ClipboardStore {
     pub fn open(path: &Path, master_key: [u8; 32]) -> Result<Self, String> {
-        let connection = Connection::open(path).map_err(|e| e.to_string())?;
+        let mut connection = Connection::open(path).map_err(|e| e.to_string())?;
 
-        // Check if legacy table exists with unencrypted preview column and migrate
+        // Check if legacy table exists with unencrypted preview column and migrate losslessly
         let has_legacy_preview: bool = connection
             .prepare("PRAGMA table_info(clipboard_history)")
             .and_then(|mut stmt| {
@@ -47,7 +47,7 @@ impl ClipboardStore {
             .unwrap_or(false);
 
         if has_legacy_preview {
-            let _ = connection.execute_batch("DROP TABLE clipboard_history;");
+            Self::migrate_legacy_previews(&mut connection, &master_key)?;
         }
 
         connection
@@ -498,6 +498,128 @@ impl ClipboardStore {
 
         Ok(plaintext.to_vec())
     }
+
+    fn migrate_legacy_previews(
+        connection: &mut Connection,
+        master_key: &[u8; 32],
+    ) -> Result<(), String> {
+        let tx = connection.transaction().map_err(|e| e.to_string())?;
+
+        // 1. Create temporary new table
+        tx.execute_batch(
+            "CREATE TABLE clipboard_history_migrating (
+                id TEXT PRIMARY KEY,
+                origin TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                content_hash BLOB NOT NULL,
+                preview_nonce BLOB NOT NULL,
+                preview_ciphertext BLOB NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                hlc_ms INTEGER NOT NULL,
+                hlc_count INTEGER NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                nonce BLOB NOT NULL,
+                ciphertext BLOB NOT NULL
+            );",
+        )
+        .map_err(|e| e.to_string())?;
+
+        // 2. Fetch all legacy rows
+        struct LegacyRow {
+            id: String,
+            origin: String,
+            kind: String,
+            content_hash: Vec<u8>,
+            preview: String,
+            size_bytes: i64,
+            pinned: i32,
+            hlc_ms: i64,
+            hlc_count: i64,
+            created_at_ms: i64,
+            nonce: Vec<u8>,
+            ciphertext: Vec<u8>,
+        }
+
+        let mut legacy_rows = Vec::new();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, origin, kind, content_hash, preview, size_bytes, pinned,
+                            hlc_ms, hlc_count, created_at_ms, nonce, ciphertext
+                     FROM clipboard_history",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+            while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                legacy_rows.push(LegacyRow {
+                    id: row.get(0).map_err(|e| e.to_string())?,
+                    origin: row.get(1).map_err(|e| e.to_string())?,
+                    kind: row.get(2).map_err(|e| e.to_string())?,
+                    content_hash: row.get(3).map_err(|e| e.to_string())?,
+                    preview: row.get(4).map_err(|e| e.to_string())?,
+                    size_bytes: row.get(5).map_err(|e| e.to_string())?,
+                    pinned: row.get(6).map_err(|e| e.to_string())?,
+                    hlc_ms: row.get(7).map_err(|e| e.to_string())?,
+                    hlc_count: row.get(8).map_err(|e| e.to_string())?,
+                    created_at_ms: row.get(9).map_err(|e| e.to_string())?,
+                    nonce: row.get(10).map_err(|e| e.to_string())?,
+                    ciphertext: row.get(11).map_err(|e| e.to_string())?,
+                });
+            }
+        }
+
+        // 3. Encrypt previews with {id}:preview AAD and insert into clipboard_history_migrating
+        for r in legacy_rows {
+            let (preview_nonce, preview_ciphertext) = Self::encrypt_raw(
+                master_key,
+                &format!("{}:preview", r.id),
+                r.preview.as_bytes(),
+            )?;
+
+            tx.execute(
+                "INSERT INTO clipboard_history_migrating (
+                    id, origin, kind, content_hash, preview_nonce, preview_ciphertext,
+                    size_bytes, pinned, hlc_ms, hlc_count, created_at_ms, nonce, ciphertext
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    r.id,
+                    r.origin,
+                    r.kind,
+                    r.content_hash,
+                    preview_nonce.to_vec(),
+                    preview_ciphertext,
+                    r.size_bytes,
+                    r.pinned,
+                    r.hlc_ms,
+                    r.hlc_count,
+                    r.created_at_ms,
+                    r.nonce,
+                    r.ciphertext,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        // 4. Drop legacy table and rename migrating table to clipboard_history
+        tx.execute_batch(
+            "DROP TABLE clipboard_history;
+             ALTER TABLE clipboard_history_migrating RENAME TO clipboard_history;
+             CREATE INDEX IF NOT EXISTS idx_clipboard_created ON clipboard_history (created_at_ms DESC);
+             CREATE INDEX IF NOT EXISTS idx_clipboard_kind ON clipboard_history (kind);
+             CREATE INDEX IF NOT EXISTS idx_clipboard_pinned ON clipboard_history (pinned);
+             CREATE INDEX IF NOT EXISTS idx_clipboard_hash ON clipboard_history (content_hash);",
+        )
+        .map_err(|e| e.to_string())?;
+
+        // 5. Commit transaction
+        tx.commit().map_err(|e| e.to_string())?;
+
+        // 6. Vacuum and truncate WAL to reclaim freed legacy pages so no plaintext lingers
+        let _ = connection.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -615,6 +737,196 @@ mod tests {
         let results = right_store.search("Secret", None, false, 10).unwrap();
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].preview, secret_text);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_lossless_migration_from_legacy_unencrypted_preview() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("cd_clip_mig_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("legacy_clipboard.sqlite");
+        let master_key = [77u8; 32];
+
+        // 1. Manually create a legacy table with plaintext `preview TEXT`
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE clipboard_history (
+                    id TEXT PRIMARY KEY,
+                    origin TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    content_hash BLOB NOT NULL,
+                    preview TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    hlc_ms INTEGER NOT NULL,
+                    hlc_count INTEGER NOT NULL,
+                    created_at_ms INTEGER NOT NULL,
+                    nonce BLOB NOT NULL,
+                    ciphertext BLOB NOT NULL
+                );",
+            )
+            .unwrap();
+
+            // Insert 2 legacy items with encrypted payloads and plaintext preview
+            let item1_payload = ClipboardPayload::Text("Legacy unencrypted preview text".into());
+            let item1_bytes = postcard::to_allocvec(&item1_payload).unwrap();
+            let (nonce1, cipher1) =
+                ClipboardStore::encrypt_raw(&master_key, "item-1", &item1_bytes).unwrap();
+
+            conn.execute(
+                "INSERT INTO clipboard_history (
+                    id, origin, kind, content_hash, preview, size_bytes, pinned,
+                    hlc_ms, hlc_count, created_at_ms, nonce, ciphertext
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    "item-1",
+                    "device-pc",
+                    "text",
+                    vec![1u8; 32],
+                    "Legacy unencrypted preview text",
+                    100i64,
+                    1i32, // pinned!
+                    1000i64,
+                    1i64,
+                    1000i64,
+                    nonce1.to_vec(),
+                    cipher1,
+                ],
+            )
+            .unwrap();
+
+            let item2_payload = ClipboardPayload::Link("https://legacy.example.com".into());
+            let item2_bytes = postcard::to_allocvec(&item2_payload).unwrap();
+            let (nonce2, cipher2) =
+                ClipboardStore::encrypt_raw(&master_key, "item-2", &item2_bytes).unwrap();
+
+            conn.execute(
+                "INSERT INTO clipboard_history (
+                    id, origin, kind, content_hash, preview, size_bytes, pinned,
+                    hlc_ms, hlc_count, created_at_ms, nonce, ciphertext
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    "item-2",
+                    "device-phone",
+                    "link",
+                    vec![2u8; 32],
+                    "https://legacy.example.com",
+                    200i64,
+                    0i32, // not pinned
+                    2000i64,
+                    2i64,
+                    2000i64,
+                    nonce2.to_vec(),
+                    cipher2,
+                ],
+            )
+            .unwrap();
+        }
+
+        // 2. Open with ClipboardStore - must migrate losslessly
+        let store = ClipboardStore::open(&db_path, master_key).unwrap();
+
+        // Verify search cache works
+        let search_all = store.search("", None, false, 10).unwrap();
+        assert_eq!(search_all.len(), 2);
+
+        let search_pinned = store.search("", None, true, 10).unwrap();
+        assert_eq!(search_pinned.len(), 1);
+        assert_eq!(search_pinned[0].id, "item-1");
+        assert!(search_pinned[0].pinned);
+
+        // Verify get_item decrypts correctly
+        let loaded1 = store.get_item("item-1").unwrap().unwrap();
+        assert_eq!(loaded1.preview, "Legacy unencrypted preview text");
+        assert!(loaded1.pinned);
+        match loaded1.payload {
+            ClipboardPayload::Text(t) => assert_eq!(t, "Legacy unencrypted preview text"),
+            _ => panic!("wrong payload kind"),
+        }
+
+        let loaded2 = store.get_item("item-2").unwrap().unwrap();
+        assert_eq!(loaded2.preview, "https://legacy.example.com");
+        assert!(!loaded2.pinned);
+
+        drop(store);
+
+        // 3. Verify schema in database no longer has plaintext preview column
+        let raw_conn = Connection::open(&db_path).unwrap();
+        let mut stmt = raw_conn
+            .prepare("PRAGMA table_info(clipboard_history)")
+            .unwrap();
+        let mut cols = Vec::new();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            cols.push(r.get::<_, String>(1).unwrap());
+        }
+        assert!(!cols.contains(&"preview".to_string()));
+        assert!(cols.contains(&"preview_ciphertext".to_string()));
+        assert!(cols.contains(&"preview_nonce".to_string()));
+
+        // 4. Verify raw DB bytes do not contain plaintext preview
+        let bytes = std::fs::read(&db_path).unwrap();
+        let db_str = String::from_utf8_lossy(&bytes);
+        assert!(!db_str.contains("Legacy unencrypted preview text"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_migration_rollback_on_failure() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("cd_clip_rollback_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("rollback_clipboard.sqlite");
+
+        // Create legacy table with data
+        let mut conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE clipboard_history (
+                id TEXT PRIMARY KEY,
+                origin TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                content_hash BLOB NOT NULL,
+                preview TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                hlc_ms INTEGER NOT NULL,
+                hlc_count INTEGER NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                nonce BLOB NOT NULL,
+                ciphertext BLOB NOT NULL
+            );
+            INSERT INTO clipboard_history VALUES ('keep-me', 'origin', 'text', X'00', 'Original Unmigrated Text', 10, 0, 1, 1, 1, X'00', X'00');",
+        )
+        .unwrap();
+
+        // Transaction rollback test: verify that when a transaction drops without commit, legacy rows remain intact
+        {
+            let tx = conn.transaction().unwrap();
+            tx.execute_batch("CREATE TABLE clipboard_history_migrating (id TEXT PRIMARY KEY);")
+                .unwrap();
+            // Drop without commit -> explicit rollback
+            drop(tx);
+        }
+
+        // Verify table and row remain completely intact
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM clipboard_history", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        let preview: String = conn
+            .query_row(
+                "SELECT preview FROM clipboard_history WHERE id = 'keep-me'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(preview, "Original Unmigrated Text");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

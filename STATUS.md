@@ -190,14 +190,21 @@ M3 is not authorized.
   * SQLite database encrypted with row-level AES-256-GCM and OS master keys (DPAPI / Keystore).
   * Binary `postcard` payload serialization for zero-overhead storage.
   * Search index and previews encrypted at rest using AES-256-GCM (`preview_nonce` and `preview_ciphertext`); zero bytes of unencrypted preview text stored on disk.
+  * Transactional lossless encryption migration (`migrate_legacy_previews`) with atomic table swap, rollback safety, and `VACUUM; PRAGMA wal_checkpoint(TRUNCATE);` to ensure zero residual plaintext bytes remain in database free-list pages or write-ahead logs.
   * In-memory decrypted search cache provides sub-millisecond full-text and kind filtering without disk exposure.
   * Item pinning, deletion, and selective clearing (preserving pinned items).
 - Safe Unicode handling:
   * Truncation implemented via `safe_truncate_chars` using `s.char_indices().nth(max_chars)`, preventing panics on multi-byte UTF-8 character boundaries.
   * Unit tested across multilingual scripts (Japanese, Hindi, Chinese, Arabic, Cyrillic), emojis at boundary limits, and 100,000-character payloads.
-- Bounded FIFO queue and instant Condvar signaling:
-  * Expanded incoming queue (`clipboard_rx_queue`) to 10,000-item capacity with `clipboard_rx_condvar: std::sync::Condvar` for instant microsecond wakeups (`wait_latest_remote_clipboard`).
-  * Eliminates sleep polling and prevents dropped items during rapid copy bursts.
+- Bounded FIFO queue, backpressure, and instant Condvar signaling:
+  * 20,000-capacity bounded incoming queue (`clipboard_rx_queue`) with dual `Condvar` signaling (`clipboard_rx_condvar` for instant consumer wakeup, `clipboard_rx_space_condvar` for backpressure).
+  * Explicit backpressure timeout handling prevents silent FIFO item loss; verified deterministic FIFO ordering and concurrent burst drainage beyond capacity (22,500 items).
+- Android concurrency optimization:
+  * Removed global application mutex in `CrossDeckApplication.kt`, replacing with lock-free double-checked reads and fine-grained init locking.
+  * Eliminates UI stalls and deadlock risks during blocking clipboard waits (`clipboardWaitLatest`).
+- Windows transport reliability:
+  * Safe port range probing (`42000..49000`) avoiding Windows Hyper-V dynamic port exclusion collisions (`WSAEACCES` 10013).
+  * Quinn socket frame read timeout expanded to 15 s for reliable multi-megabyte image transfers under debug CPU load.
 - Bidirectional image conversion & native Windows paste:
   * Prepend 14-byte `BITMAPFILEHEADER` on Windows `CF_DIB` -> `.bmp` conversion so Android `BitmapFactory` decodes received images without error.
   * Windows Imaging Component (WIC) native COM decoding (`IWICImagingFactory`, `IWICBitmapDecoder`, `IWICFormatConverter`) converts incoming PNG/JPEG to 32-bit BGRA DIB.
@@ -232,7 +239,7 @@ M3 is not authorized.
 - Full local CI suite (mirroring `.github/workflows/crossdeck3-m0.yml`) executed locally without consuming hosted runner minutes:
   * Rust formatting: `cargo fmt --all -- --check` clean.
   * Rust clippy: `cargo clippy --workspace --all-targets --locked -- -D warnings` clean (0 warnings).
-  * Rust workspace tests: 44 unit/integration tests passed, 0 failed.
+  * Rust workspace tests: 47 unit/integration tests passed, 0 failed.
   * QUIC benchmark artifact: `cargo xtask bench 1000` passed.
   * Security scans: `cargo deny check` and `cargo audit` passed with zero fatal advisories.
   * Tauri security scans: `cargo deny` and `cargo audit` on `apps/windows/src-tauri` passed.

@@ -14,34 +14,45 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 class CrossDeckApplication : Application() {
-    private val lock = Any()
-    private var client: Client? = null
+    private val clientInitLock = Any()
+    @Volatile private var client: Client? = null
     @Volatile private var nearbyStatus = "Nearby discovery is optional"
 
-    fun client(): Client = synchronized(lock) {
-        client ?: MasterKey.loadOrCreate(this).let { key ->
-            try { Client(filesDir.absolutePath, android.os.Build.MODEL, "android", key).also { client = it } }
-            finally { key.fill(0) }
+    fun client(): Client {
+        val existing = client
+        if (existing != null) return existing
+        return synchronized(clientInitLock) {
+            client ?: MasterKey.loadOrCreate(this).let { key ->
+                try { Client(filesDir.absolutePath, android.os.Build.MODEL, "android", key).also { client = it } }
+                finally { key.fill(0) }
+            }
         }
     }
 
-    fun snapshot(): String = synchronized(lock) { client().snapshot() }
-    fun command(json: String) = synchronized(lock) { client().command(json) }
-    fun networkChanged() = synchronized(lock) { client?.networkChanged() }
-    fun networkAvailable() = synchronized(lock) { client?.networkAvailable() }
-    fun clipboardSendText(text: String) = synchronized(lock) { client().clipboardSendText(text) }
-    fun clipboardSendHtml(html: String, plainText: String?) = synchronized(lock) { client().clipboardSendHtml(html, plainText) }
+    fun snapshot(): String = client().snapshot()
+    fun command(json: String) = client().command(json)
+    fun networkChanged() { client?.networkChanged() }
+    fun networkAvailable() { client?.networkAvailable() }
+    fun clipboardSendText(text: String) = client().clipboardSendText(text)
+    fun clipboardSendHtml(html: String, plainText: String?) = client().clipboardSendHtml(html, plainText)
     fun clipboardSendImage(mimeType: String, data: ByteArray, width: Int?, height: Int?) =
-        synchronized(lock) { client().clipboardSendImage(mimeType, data, width?.toUInt(), height?.toUInt()) }
+        client().clipboardSendImage(mimeType, data, width?.toUInt(), height?.toUInt())
     fun clipboardHistory(query: String, kindStr: String?, pinnedOnly: Boolean, limit: Long): String =
-        synchronized(lock) { client().clipboardHistory(query, kindStr, pinnedOnly, limit.toUInt()) }
-    fun clipboardGet(id: String): String = synchronized(lock) { client().clipboardGet(id) }
-    fun clipboardPollLatest(): String? = synchronized(lock) { client?.clipboardPollLatest() }
+        client().clipboardHistory(query, kindStr, pinnedOnly, limit.toUInt())
+    fun clipboardGet(id: String): String = client().clipboardGet(id)
+    fun clipboardPollLatest(): String? = client?.clipboardPollLatest()
     fun clipboardWaitLatest(timeoutMs: Long): uniffi.platform_android_bridge.BridgeClipboardItem? =
-        synchronized(lock) { client?.clipboardWaitLatest(timeoutMs.toUInt()) }
+        client?.clipboardWaitLatest(timeoutMs.toUInt())
     fun nearbyStatus() = nearbyStatus
     fun setNearbyStatus(status: String) { nearbyStatus = status }
-    fun shutdown() = synchronized(lock) { client?.shutdown(); client = null }
+    fun shutdown() {
+        val toShutdown = synchronized(clientInitLock) {
+            val c = client
+            client = null
+            c
+        }
+        toShutdown?.shutdown()
+    }
 }
 
 private object MasterKey {

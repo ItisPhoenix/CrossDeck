@@ -30,7 +30,7 @@ never raw clipboard text, URLs, cards, or image contents.
 2. **OS Privacy Flags:** Windows `CanIncludeInClipboardHistory` and `ExcludeClipboardContentFromMonitorProcessing` formats are checked before processing.
 3. **Redacted Previews:** If sensitive data is flagged, search index previews are masked to `"[Sensitive content excluded]"`.
 4. **Android FileProvider Isolation:** Images received on Android are stored in private app cache directory (`files/cache/remote_clip.*`) and exposed via secure content URIs (`androidx.core.content.FileProvider`) with read permissions granted only to target recipient apps.
-5. **Encrypted Previews at Rest:** Clipboard preview snippets stored in SQLite are encrypted at rest with AES-256-GCM (`preview_nonce` and `preview_ciphertext`) derived from the master key. Search queries execute against a decrypted in-memory index cache, ensuring zero plaintext preview bytes on disk.
+5. **Encrypted Previews at Rest & Lossless Migration:** Clipboard preview snippets stored in SQLite are encrypted at rest with AES-256-GCM (`preview_nonce` and `preview_ciphertext`) derived from the master key with `{id}:preview` AAD. Search queries execute against a decrypted in-memory index cache, ensuring zero plaintext preview bytes on disk. A transactional migration (`migrate_legacy_previews`) safely re-encrypts any legacy plaintext preview rows, swaps tables atomically with rollback safeguards, and executes `VACUUM; PRAGMA wal_checkpoint(TRUNCATE);` to ensure zero residual plaintext bytes remain in database free-list pages or write-ahead logs.
 
 
 Discovery is an untrusted hint source. mDNS/subnet or generic BLE advertisements confer

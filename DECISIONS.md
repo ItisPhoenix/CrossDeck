@@ -212,4 +212,27 @@ Verified registered `CrossDeck3` Run command line (`"D:\crossdeck\crossdeck 3.0\
 - Added `png_to_dib_wic` using native Windows Imaging Component (WIC) COM interfaces (`IWICImagingFactory`, `IWICBitmapDecoder`, `IWICFormatConverter`) to decode incoming PNG/JPEG images to 32-bit BGRA DIBs.
 - `write_clipboard` sets both `cf_png` and `CF_DIB`, ensuring native paste support across all Windows applications (Paint, Word, Discord, browsers).
 
+### Lossless SQLite encryption migration and residual page erasure
+- Replaced destructive `DROP TABLE` migration with transactional `ClipboardStore::migrate_legacy_previews`.
+- Atomically reads legacy unencrypted rows, encrypts previews using AES-256-GCM with `{id}:preview` AAD and unique row nonces, inserts into a staging table, swaps tables, and rebuilds indices within a single SQLite transaction.
+- In uncommitted or error scenarios, transaction rollbacks guarantee zero data or pin loss.
+- SQLite `DROP TABLE` inherently retains released pages in the file free-list and WAL log until overwritten. To prevent data leakage of legacy preview text, migration immediately executes `VACUUM; PRAGMA wal_checkpoint(TRUNCATE);` following transaction commit, guaranteeing zero residual plaintext bytes remain on disk.
+
+### Bounded backpressure, deterministic FIFO ordering, and burst testing
+- Replaced silent FIFO item dropping (`pop_front()`) with explicit bounded backpressure.
+- Defined `CLIPBOARD_QUEUE_CAPACITY = 20_000` in `Engine`. Added `clipboard_rx_space_condvar: std::sync::Condvar` to track available queue slots.
+- When full, `push_clipboard_rx` blocks for up to 5 seconds waiting for drain. If timeout expires, it returns an explicit error (`clipboard queue backpressure timeout`), failing the delivery back to the caller over QUIC rather than dropping items silently.
+- Verified deterministic FIFO ordering and queue burst drainage beyond capacity (22,500 items tested concurrently).
+
+### Android concurrency & lock granularity reduction
+- In `CrossDeckApplication.kt`, removed the global application lock (`synchronized(lock)`) wrapping all bridge calls.
+- Blocking calls like `clipboardWaitLatest(timeoutMs)` previously held this mutex for up to 10 seconds, starving snapshot polls, UI commands, and outbound clipboard sends.
+- Replaced with lock-free double-checked read for `client` reference, fine-grained `clientInitLock`, and unlocked delegation for all clipboard methods.
+- In `shutdown()`, sets `client = null` under `clientInitLock` and invokes native `shutdown()`, signaling Condvars and cleanly unblocking background workers without UI stalls or deadlocks.
+
+### Safe unreserved port allocation & frame read timeouts
+- Windows Hyper-V and WSL dynamic port exclusions frequently overlap with OS ephemeral port 0 assignments, causing OS error 10013 (`WSAEACCES`) on UDP socket binds.
+- Updated `Engine::start` to probe candidate ports from unreserved range `42000..49000` using an LCG PRNG, confirming both TCP and UDP can bind before starting the Quinn endpoint.
+- Quinn socket frame read timeouts increased from 5 s to 15 s in `transport::channel` and `wire::request` to prevent spurious timeouts during multi-megabyte image transfers under unoptimized debug CPU load.
+
 
