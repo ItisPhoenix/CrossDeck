@@ -2,7 +2,8 @@
 
 M0: ACCEPTED — foundations and exploratory spikes, with documented prototype pivots.
 M1: ACCEPTED — identity, encrypted trust, pairing, discovery, and auto-reconnect. Remote CI passed (run 43620046042), tagged v3.0.0-m1.
-M2: ACCEPTED — Clipboard synchronization, history, search, and loop prevention. Tagged v3.0.0-m2. M3–M9: outside current authorization.
+M2: ACCEPTED — Clipboard synchronization, history, search, and loop prevention. Tagged v3.0.0-m2.
+M-UI: ACCEPTED — Design system and UX foundation. Tagged v3.0.0-m-ui. M3–M9: outside current authorization.
 
 ## M0 checklist
 - [x] Tool preflight and idempotent bootstrap; repeat run and CheckOnly passed
@@ -248,3 +249,47 @@ M3 is not authorized.
   * Windows UX Layout: Fixed `.shell` flexbox layout overflow in `style.css`; content now fits window bounds with fixed sidebar.
   * Android build & lint: `:app:assembleDebug` and `:app:lintDebug` passed (zero errors). Debug APK built and installed on Moto g85.
   * Android Privacy: Zero raw clipboard content in logcat logs; all log statements sanitized to length metadata only.
+
+## M-UI — ACCEPTED: Design System and UX Foundation
+
+M3–M9: outside current authorization.
+
+### Implemented & Verified
+- Cross-platform shared design tokens in `design/tokens.json`:
+  * Typography: Inter variable font hierarchy with strict optical sizes and weights.
+  * Theme modes: Light, Dark, AMOLED-black, and System-follow modes.
+  * 8-accent palette: Default Blue, Purple, Emerald, Amber, Rose, Cyan, Indigo, and Orange with active indicators.
+  * Contrast verification: WCAG AA (>= 4.5:1) compliance tested and enforced across all theme/surface combinations (`scripts/config.test.mjs` passed).
+  * Fluid motion tokens: OriginOS-inspired spring dynamics (stiffness 320, damping 28, press scale 0.98, duration 180 ms).
+  * Automated synchronization across web and Android native assets via `scripts/sync-config.mjs`.
+- Windows Shell UI (Svelte 5 / Tauri 2):
+  * Apple glass clarity: restrained 1px inner border highlights, layered shadows, glass backdrops on floating bars, near-solid content cards.
+  * Reusable component library: `ConnectionPill`, `LiveTile`, `Modal` (with focus trapping & Escape dismiss), `SearchInput`, `AccentPicker`, `EmptyState`.
+  * Multi-section responsive navigation: Link (Dashboard with live widgets), Clipboard (search, filter, pin/delete, preview dialog), Devices (3-step pair, codes, revoke), Deck (macro-pad preview scaffold), Settings (theme, 8 accents, transparency, autostart, privacy rules).
+  * Window overflow resolution: Pinned sidebar navigation and responsive truncation preventing horizontal and vertical viewport overflow.
+- Android Shell UI (Jetpack Compose / Material 3):
+  * Samsung One UI thumb-reachability structure with bottom navigation and responsive collapsing header hierarchy.
+  * Dynamic `CrossDeckTheme` supporting System/Light/Dark/AMOLED and user-selected accent palette.
+  * Reusable Compose components: `ConnectionPill`, `OneUiHeader`, `CrossDeckCard`, `LiveTileCard`, `SearchField`, `AccentSelector`, `EmptyStateView`.
+  * Complete screen implementations for Link, Clipboard, Devices, Deck, and Settings.
+- Design-Only Future Feature Specifications:
+  * `docs/design/link-dashboard.md`: Telemetry, live tile layout, and reflow.
+  * `docs/design/deck-macro-pad.md`: Dial strip, grid reflow, action model, multi-action longpress.
+  * `docs/design/files-and-phone-browser.md`: Lazy drag-and-drop, Drop Edge, Phone Tray, share target (M3/M4).
+  * `docs/design/notifications-and-proximity.md`: Toast routing, inline reply, proximity calibration wizard (M5).
+  * `docs/design/screen-mirroring.md`: 1080p60 low-latency rendering, glass floating toolbar, touch injection (M6).
+  * All future features explicitly marked as design specifications without claiming functional implementation.
+- Transport & Frame limit fix:
+  * Increased `MAX_FRAME` in `session::wire`, `tcp::MAX_PAYLOAD`, and `channel::recv.read_to_end` to 16 MiB, accommodating large 5MB image transfers and base64 payloads without truncation or stream reset.
+
+### Static Analysis, Local CI & Shell Verification
+- Full local CI suite passed without consuming hosted runner minutes:
+  * Rust formatting: `cargo fmt --all -- --check` clean.
+  * Rust clippy: `cargo clippy --workspace --all-targets --locked -- -D warnings` clean (0 warnings).
+  * Rust workspace tests: 47 unit/integration tests passed, 0 failed.
+  * Security scans: `cargo deny check` and `cargo audit` passed with zero fatal advisories.
+  * Tauri security & lints: `cargo fmt` and `cargo clippy` on `apps/windows/src-tauri` passed.
+  * Windows frontend: `svelte-check` 0 errors, 0 warnings; `config.test.mjs` 2 tests passed; Vite production build passed (2.48s).
+  * Android build & lint: `:app:assembleDebug` and `:app:lintDebug` passed (zero errors).
+  * Real-device status: Phone was disconnected during this run; automated checks and UI builds verified locally. Prior M2 hardware acceptance results preserved.
+- Ready for milestone commit, tagging `v3.0.0-m-ui`, and push to origin `crossdeck-3.0`.

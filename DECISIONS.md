@@ -235,4 +235,37 @@ Verified registered `CrossDeck3` Run command line (`"D:\crossdeck\crossdeck 3.0\
 - Updated `Engine::start` to probe candidate ports from unreserved range `42000..49000` using an LCG PRNG, confirming both TCP and UDP can bind before starting the Quinn endpoint.
 - Quinn socket frame read timeouts increased from 5 s to 15 s in `transport::channel` and `wire::request` to prevent spurious timeouts during multi-megabyte image transfers under unoptimized debug CPU load.
 
+## 2026-11-15: M-UI Design System and UX Foundation
+
+### Cross-platform design tokens & contrast compliance
+- Shared tokens in `design/tokens.json` expanded to support:
+  * 8-accent palette (Default Blue, Purple, Emerald, Amber, Rose, Cyan, Indigo, Orange).
+  * 4 theme modes: Light, Dark, AMOLED-black, and System.
+  * OriginOS-inspired fluid motion tokens (duration 180 ms, stiffness 320, damping 28, press scale 0.98).
+  * Spacing scale from 4 px (`xs`) to 48 px (`xxl`).
+  * Corner radii from 8 px (`sm`) to 999 px (`pill`).
+- Enforced WCAG AA contrast compliance (minimum 4.5:1 ratio) for all foreground/background pairings across all themes in `scripts/config.test.mjs`.
+
+### Windows shell architecture (Svelte 5 / Tauri 2)
+- Reusable component library established in `apps/windows/src/components/`:
+  * `ConnectionPill`: Capsule status indicator with animated pulsing dot and accessible aria-live status.
+  * `LiveTile`: Atomic widget with hover lift and tap callback.
+  * `Modal`: Accessible glass dialog with backdrop blur, focus trapping, Escape key dismiss, and aria labeling.
+  * `SearchInput`: Rounded search field with search glyph, clear button, and focus ring.
+  * `AccentPicker`: Swatches for the 8 accent colors with active checkmarks and keyboard navigation.
+  * `EmptyState`: Clean illustration glyph, bold message, description, and action button.
+- Restrained glass aesthetic: Glass backdrop blur applied only to floating bars and top-level surfaces; content cards maintain near-solid backgrounds to maximize text contrast and readability.
+- Layout overflow fix: Resolved flexbox container constraints to guarantee window bounds containment across all display scaling levels.
+
+### Android shell architecture (Jetpack Compose / Material 3)
+- Modularized UI package `io.github.itisphoenix.crossdeck3.ui`:
+  * `theme/CrossDeckTheme.kt`: Dynamic Material 3 theme provider supporting System, Light, Dark, and AMOLED modes with 8-accent palette selection and Inter variable font typography hierarchy.
+  * `components/Components.kt`: Reusable Compose components mirroring Windows counterparts (`ConnectionPill`, `OneUiHeader`, `CrossDeckCard`, `LiveTileCard`, `SearchField`, `AccentSelector`, `EmptyStateView`).
+- Samsung One UI ergonomics: Thumb-reachable lower action zones, large collapsible header hierarchy, and smooth bottom navigation tabs.
+
+### Frame size limit expansion for large image transfers
+- Quinn frame limit `MAX_FRAME` in `session::wire`, `tcp::MAX_PAYLOAD`, and `channel::recv.read_to_end` increased from 6 MiB to 16 MiB.
+- Accommodates 5 MB raw image payloads plus Postcard serialization framing, metadata, BLAKE3 hashes, and TLS overhead without triggering stream truncation or reset errors.
+
+
 

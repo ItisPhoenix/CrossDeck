@@ -294,7 +294,7 @@ impl Engine {
         json!({"version":1,"device_id":self.identity.device_id,"name":inner.name,"state":state,"devices":devices,"pairing":pairing,"local_addresses":discovery::local_addresses(self.endpoint.local_addr().map(|a|a.port()).unwrap_or(45455)),"error":inner.error,"discovery":{"mdns":self.discovery.lock().map(|d|d.is_some()).unwrap_or(false),"ble":false}}).to_string()
     }
     pub fn command(self: &Arc<Self>, json: &str) -> Result<(), String> {
-        if json.len() > 6 * 1024 * 1024 {
+        if json.len() > 16 * 1024 * 1024 {
             return Err("command too large".into());
         }
         let command: Command = serde_json::from_str(json).map_err(|_| "invalid device command")?;

@@ -1,5 +1,39 @@
 # Changelog
 
+## v3.0.0-m-ui — 2026-11-15
+
+Milestone M-UI: Unified design system and UX foundation for Windows and Android.
+- Cross-platform shared design tokens in `design/tokens.json`:
+  * Typography: Inter variable font hierarchy with strict optical sizes and weights.
+  * Theme modes: Light, Dark, AMOLED-black, and System-follow modes.
+  * 8-accent palette: Default Blue, Purple, Emerald, Amber, Rose, Cyan, Indigo, and Orange with active indicators.
+  * Contrast verification: WCAG AA (>= 4.5:1) compliance tested and enforced across all theme/surface combinations (`scripts/config.test.mjs`).
+  * Fluid motion tokens: OriginOS-inspired spring dynamics (stiffness 320, damping 28, press scale 0.98, duration 180 ms).
+  * Automated synchronization across web and Android native assets via `scripts/sync-config.mjs`.
+- Windows Shell UI (Svelte 5 / Tauri 2):
+  * Apple glass clarity: restrained 1px inner border highlights, layered shadows, glass backdrops on floating bars, near-solid content cards.
+  * Reusable component library: `ConnectionPill`, `LiveTile`, `Modal` (with focus trapping & Escape dismiss), `SearchInput`, `AccentPicker`, `EmptyState`.
+  * Multi-section responsive navigation: Link (Dashboard with live widgets), Clipboard (search, filter, pin/delete, preview dialog), Devices (3-step pair, codes, revoke), Deck (macro-pad preview scaffold), Settings (theme, 8 accents, transparency, autostart, privacy rules).
+  * Window overflow resolution: Pinned sidebar navigation and responsive truncation preventing horizontal and vertical viewport overflow.
+- Android Shell UI (Jetpack Compose / Material 3):
+  * Samsung One UI thumb-reachability structure with bottom navigation and responsive collapsing header hierarchy.
+  * Dynamic `CrossDeckTheme` supporting System/Light/Dark/AMOLED and user-selected accent palette.
+  * Reusable Compose components: `ConnectionPill`, `OneUiHeader`, `CrossDeckCard`, `LiveTileCard`, `SearchField`, `AccentSelector`, `EmptyStateView`.
+  * Complete screen implementations for Link, Clipboard, Devices, Deck, and Settings.
+- Design-Only Future Feature Specifications:
+  * `docs/design/link-dashboard.md`: Telemetry, live tile layout, and reflow.
+  * `docs/design/deck-macro-pad.md`: Dial strip, grid reflow, action model, multi-action longpress.
+  * `docs/design/files-and-phone-browser.md`: Lazy drag-and-drop, Drop Edge, Phone Tray, share target (M3/M4).
+  * `docs/design/notifications-and-proximity.md`: Toast routing, inline reply, proximity calibration wizard (M5).
+  * `docs/design/screen-mirroring.md`: 1080p60 low-latency rendering, glass floating toolbar, touch injection (M6).
+  * All future features explicitly marked as design specifications without claiming functional implementation.
+- Transport & Frame limit fix:
+  * Increased `MAX_FRAME` in `session::wire`, `tcp::MAX_PAYLOAD`, and `channel::recv.read_to_end` to 16 MiB, accommodating large 5MB image transfers and base64 payloads without truncation or stream reset.
+- Verification & Local CI:
+  * Passed all local CI checks: `cargo fmt`, `cargo clippy`, `cargo test` (47 tests passed), `cargo deny`, `cargo audit`, Svelte check (0 errors, 0 warnings), Vite build, Android assembleDebug and lintDebug (0 errors).
+  * Zero hosted GitHub Actions minutes consumed.
+  * No M3 or later functionality implemented.
+
 ## v3.0.0-m2 — 2026-11-15
 
 Milestone 2: Real-time bidirectional clipboard synchronization, encrypted history, search, and privacy protection.

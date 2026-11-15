@@ -83,7 +83,7 @@ impl Channel {
                 let (mut send, mut recv) = c.open_bi().await.map_err(|e| e.to_string())?;
                 send.write_all(&bytes).await.map_err(|e| e.to_string())?;
                 send.finish().map_err(|e| e.to_string())?;
-                recv.read_to_end(6 * 1024 * 1024)
+                recv.read_to_end(16 * 1024 * 1024)
                     .await
                     .map_err(|e| e.to_string())
             }
@@ -96,7 +96,7 @@ impl Channel {
                 let (send, mut recv) = c.accept_bi().await.map_err(|e| e.to_string())?;
                 let bytes = match tokio::time::timeout(
                     std::time::Duration::from_secs(15),
-                    recv.read_to_end(6 * 1024 * 1024),
+                    recv.read_to_end(16 * 1024 * 1024),
                 )
                 .await
                 {

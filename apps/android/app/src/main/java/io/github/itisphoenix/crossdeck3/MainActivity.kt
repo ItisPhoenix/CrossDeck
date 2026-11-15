@@ -16,11 +16,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -29,17 +31,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Dp
-import androidx.core.graphics.toColorInt
+import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
@@ -52,6 +52,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.json.JSONArray
+
+import io.github.itisphoenix.crossdeck3.ui.theme.*
+import io.github.itisphoenix.crossdeck3.ui.components.*
 
 private data class ClipItem(
     val id: String,
@@ -98,9 +101,7 @@ private data class Snapshot(val id: String, val name: String, val state: String,
         }
     }
 }
-private data class Metrics(val small: Dp, val medium: Dp, val large: Dp, val card: Dp, val surface: Dp)
-private val LocalMetrics = staticCompositionLocalOf { Metrics(8.dp, 16.dp, 24.dp, 20.dp, 28.dp) }
-private val CrossDeckFont = FontFamily(Font(R.font.inter_variable, FontWeight.W400), Font(R.font.inter_variable, FontWeight.W500), Font(R.font.inter_variable, FontWeight.W600), Font(R.font.inter_variable, FontWeight.W700))
+
 private fun String.humanize() = when (this) {
     "TrustedOffline" -> "Paired · offline"
     "Discovering" -> "Looking nearby"
@@ -121,37 +122,42 @@ class MainActivity : ComponentActivity() {
                 runCatching { app.clipboardSendText(text) }
             }
         }
+
         setContent {
-            val systemDark = isSystemInDarkTheme()
-            var darkOverride by rememberSaveable { mutableStateOf<Boolean?>(null) }
-            val dark = darkOverride ?: systemDark
+            var themeMode by rememberSaveable { mutableStateOf(ThemeMode.SYSTEM) }
+            var selectedAccentHex by rememberSaveable { mutableStateOf("#4568DC") }
             var solid by rememberSaveable { mutableStateOf(false) }
-            val brand = remember { JSONObject(assets.open("brand.json").bufferedReader().use { it.readText() }) }
-            val tokens = remember { JSONObject(assets.open("tokens.json").bufferedReader().use { it.readText() }) }
-            val colors = tokens.getJSONObject(if (dark) "dark" else "light")
-            fun color(key: String) = Color(colors.getString(key).toColorInt())
-            val accent = Color(brand.getString("accent").toColorInt())
-            val metrics = remember(tokens) { Metrics(tokens.getJSONObject("spacing").getInt("small").dp, tokens.getJSONObject("spacing").getInt("medium").dp, tokens.getJSONObject("spacing").getInt("large").dp, tokens.getJSONObject("radius").getInt("card").dp, tokens.getJSONObject("radius").getInt("surface").dp) }
+
             var snapshot by remember { mutableStateOf<Snapshot?>(null) }
-            DisposableEffect(snapshot?.state) {
-                if (snapshot?.state in setOf("Pairing", "Discovering")) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                onDispose { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
-            }
             var error by remember { mutableStateOf<String?>(null) }
-            var tab by remember { mutableIntStateOf(2) }
+            var tab by rememberSaveable { mutableIntStateOf(0) }
             var activityVisible by remember { mutableStateOf(false) }
             var openedPairingWindow by remember { mutableStateOf(false) }
+
+            DisposableEffect(snapshot?.state) {
+                if (snapshot?.state in setOf("Pairing", "Discovering")) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                onDispose { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+            }
+
             val lifecycleOwner = LocalLifecycleOwner.current
             DisposableEffect(lifecycleOwner) {
                 val observer = LifecycleEventObserver { _, event ->
-                    if (event == Lifecycle.Event.ON_START) { activityVisible = true; openedPairingWindow = false }
+                    if (event == Lifecycle.Event.ON_START) {
+                        activityVisible = true
+                        openedPairingWindow = false
+                    }
                     if (event == Lifecycle.Event.ON_STOP) activityVisible = false
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
+
             val context = LocalContext.current
             val coroutineScope = rememberCoroutineScope()
+
+            // Clipboard listener
             DisposableEffect(Unit) {
                 val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 val listener = ClipboardManager.OnPrimaryClipChangedListener {
@@ -206,12 +212,18 @@ class MainActivity : ComponentActivity() {
                 cb.addPrimaryClipChangedListener(listener)
                 onDispose { cb.removePrimaryClipChangedListener(listener) }
             }
+
+            // Polling snapshot
             LaunchedEffect(Unit) {
                 while (isActive) {
-                    runCatching { withContext(Dispatchers.IO) { Snapshot.parse(app.snapshot()) } }.onSuccess { snapshot = it; error = null }.onFailure { error = it.message ?: "Unable to read device state" }
+                    runCatching { withContext(Dispatchers.IO) { Snapshot.parse(app.snapshot()) } }
+                        .onSuccess { snapshot = it; error = null }
+                        .onFailure { error = it.message ?: "Unable to read device state" }
                     delay(900)
                 }
             }
+
+            // Auto-discover when unpaired
             LaunchedEffect(activityVisible, snapshot?.state) {
                 if (activityVisible && snapshot?.state == "Unpaired" && !openedPairingWindow) {
                     openedPairingWindow = true
@@ -219,30 +231,96 @@ class MainActivity : ComponentActivity() {
                         .onFailure { error = it.message ?: "Could not start nearby pairing" }
                 }
             }
-            CompositionLocalProvider(LocalMetrics provides metrics) {
-            MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = accent, background = color("background"), surface = color("surface"), onSurface = color("text"), onSurfaceVariant = color("muted")) else lightColorScheme(primary = accent, background = color("background"), surface = color("surface"), onSurface = color("text"), onSurfaceVariant = color("muted"))) {
-                ProvideTextStyle(MaterialTheme.typography.bodyLarge.copy(fontFamily = CrossDeckFont)) {
-                Surface(Modifier.fillMaxSize(), color = color("background")) {
+
+            CrossDeckTheme(
+                context = context,
+                themeMode = themeMode,
+                selectedAccentHex = selectedAccentHex
+            ) {
+                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     Box {
-                        if (!solid) Box(Modifier.align(Alignment.TopEnd).size(220.dp).blur(54.dp).background(Brush.radialGradient(listOf(accent.copy(alpha = .22f), Color.Transparent))))
-                        Scaffold(containerColor = Color.Transparent, bottomBar = {
-                            NavigationBar {
-                                listOf("Link", "Deck", "Devices", "Settings").forEachIndexed { i, label ->
-                                    NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = { Text(listOf("⌂", "▦", "◉", "⚙")[i], style = MaterialTheme.typography.titleMedium) }, label = { Text(label) })
+                        if (!solid && themeMode != ThemeMode.AMOLED) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(240.dp)
+                                    .blur(64.dp)
+                                    .background(
+                                        Brush.radialGradient(
+                                            listOf(
+                                                MaterialTheme.colorScheme.primary.copy(alpha = 0.20f),
+                                                Color.Transparent
+                                            )
+                                        )
+                                    )
+                            )
+                        }
+
+                        Scaffold(
+                            containerColor = Color.Transparent,
+                            topBar = {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .statusBarsPadding()
+                                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "CrossDeck",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    ConnectionPill(
+                                        state = snapshot?.state ?: "Unpaired",
+                                        peerName = snapshot?.devices?.firstOrNull { it.state == "Connected" }?.name
+                                    )
+                                }
+                            },
+                            bottomBar = {
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                    tonalElevation = 8.dp
+                                ) {
+                                    val navItems = listOf(
+                                        Triple("Link", "⌂", 0),
+                                        Triple("Clipboard", "📋", 1),
+                                        Triple("Devices", "📱", 2),
+                                        Triple("Deck", "▦", 3),
+                                        Triple("Settings", "⚙", 4)
+                                    )
+                                    navItems.forEach { (label, iconGlyph, index) ->
+                                        NavigationBarItem(
+                                            selected = tab == index,
+                                            onClick = { tab = index },
+                                            icon = { Text(iconGlyph, fontSize = 20.sp) },
+                                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                        )
+                                    }
                                 }
                             }
-                        }) { padding ->
+                        ) { padding ->
                             when (tab) {
-                                0 -> LinkScreen(snapshot, error, app, color("surface"), color("muted"), Modifier.padding(padding))
-                                2 -> DevicesScreen(snapshot, error, app, color("surface"), color("muted"), Modifier.padding(padding))
-                                3 -> SettingsScreen(app, dark, darkOverride == null, solid, { darkOverride = it }, { darkOverride = null }, { solid = it }, Modifier.padding(padding))
-                                else -> SimpleScreen("Deck", Modifier.padding(padding))
+                                0 -> LinkScreen(snapshot, error, app, onNavigate = { tab = it }, Modifier.padding(padding))
+                                1 -> ClipboardScreen(snapshot, app, Modifier.padding(padding))
+                                2 -> DevicesScreen(snapshot, error, app, Modifier.padding(padding))
+                                3 -> DeckScreen(Modifier.padding(padding))
+                                4 -> SettingsScreen(
+                                    app = app,
+                                    themeMode = themeMode,
+                                    onThemeModeChange = { themeMode = it },
+                                    selectedAccentHex = selectedAccentHex,
+                                    onAccentChange = { selectedAccentHex = it },
+                                    solid = solid,
+                                    onSolidChange = { solid = it },
+                                    modifier = Modifier.padding(padding)
+                                )
                             }
                         }
                     }
                 }
-                }
-            }
             }
         }
     }
@@ -252,7 +330,6 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         val text = intent.getStringExtra("text")
         if (!text.isNullOrBlank()) {
-            android.util.Log.i("CrossDeckClip", "onNewIntent sending clip length=${text.length}")
             val app = application as CrossDeckApplication
             lifecycleScope.launch(Dispatchers.IO) {
                 runCatching { app.clipboardSendText(text) }
@@ -261,17 +338,129 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun LinkScreen(
-    s: Snapshot?,
-    loadError: String?,
+// SCREEN 1: LINK DASHBOARD
+@Composable
+private fun LinkScreen(
+    snapshot: Snapshot?,
+    error: String?,
     app: CrossDeckApplication,
-    card: Color,
-    muted: Color,
+    onNavigate: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val metrics = LocalMetrics.current
+    val connectedDevice = snapshot?.devices?.firstOrNull { it.state == "Connected" && it.trusted }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = metrics.large, vertical = metrics.medium),
+        verticalArrangement = Arrangement.spacedBy(metrics.medium)
+    ) {
+        item {
+            OneUiHeader(
+                kicker = "CrossDeck Link",
+                title = "Command Center",
+                subtitle = "Manage cross-device links and real-time synchronization on your LAN."
+            )
+        }
+
+        if (error != null) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.error.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(metrics.cardRadius),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.3f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = error,
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(metrics.medium)
+                    )
+                }
+            }
+        }
+
+        // Live tiles grid
+        item {
+            LiveTileCard(
+                kicker = "M2 · Active",
+                title = "Clipboard Synchronization",
+                status = "Bidirectional text, links, images with loop detection",
+                iconGlyph = "📋",
+                badgeText = "Live",
+                onClick = { onNavigate(1) }
+            )
+        }
+
+        item {
+            LiveTileCard(
+                kicker = "M1 · Active",
+                title = "Device Management",
+                status = if (connectedDevice != null) "Connected to ${connectedDevice.name}" else "Tap to pair or connect PC",
+                iconGlyph = "📱",
+                badgeText = if (connectedDevice != null) "Online" else "Ready",
+                onClick = { onNavigate(2) }
+            )
+        }
+
+        item {
+            LiveTileCard(
+                kicker = "M3 · Specification",
+                title = "File Transfer & Staging",
+                status = "Fast chunked streaming with automatic resume",
+                iconGlyph = "📁",
+                badgeText = "M3",
+                onClick = { onNavigate(4) }
+            )
+        }
+
+        item {
+            LiveTileCard(
+                kicker = "M4 · Specification",
+                title = "Phone Browser & Drop Edge",
+                status = "Virtual filesystem and lazy transfer zone",
+                iconGlyph = "🌐",
+                badgeText = "M4",
+                onClick = { onNavigate(4) }
+            )
+        }
+
+        item {
+            LiveTileCard(
+                kicker = "M6 · Specification",
+                title = "Low-Latency Screen Mirror",
+                status = "1080p60 under 80 ms with touch injection",
+                iconGlyph = "📺",
+                badgeText = "M6",
+                onClick = { onNavigate(4) }
+            )
+        }
+
+        item {
+            LiveTileCard(
+                kicker = "M5 · Specification",
+                title = "Smart Proximity Lock",
+                status = "Walk-away detection and notification relays",
+                iconGlyph = "🔒",
+                badgeText = "M5",
+                onClick = { onNavigate(4) }
+            )
+        }
+    }
+}
+
+// SCREEN 2: CLIPBOARD MANAGER (M2)
+@Composable
+private fun ClipboardScreen(
+    snapshot: Snapshot?,
+    app: CrossDeckApplication,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val metrics = LocalMetrics.current
+
     var sendText by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var kindFilter by remember { mutableStateOf<String?>(null) }
@@ -305,107 +494,75 @@ class MainActivity : ComponentActivity() {
     }
 
     LazyColumn(
-        modifier.fillMaxSize().statusBarsPadding(),
-        contentPadding = PaddingValues(metrics.large),
-        verticalArrangement = Arrangement.spacedBy(metrics.small * 2)
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = metrics.large, vertical = metrics.medium),
+        verticalArrangement = Arrangement.spacedBy(metrics.medium)
     ) {
         item {
-            Text("LINK · CLIPBOARD", style = MaterialTheme.typography.labelLarge, color = muted)
-            Text("Live Clipboard", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(10.dp))
-            Surface(color = card, shape = RoundedCornerShape(metrics.surface)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(metrics.medium),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(metrics.small * 2)
-                ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = .14f),
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.size(46.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("📋", style = MaterialTheme.typography.titleLarge)
-                        }
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            if (s?.devices?.any { it.state == "Connected" } == true) "Sync Active" else "Ready (Offline)",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            s?.devices?.firstOrNull { it.state == "Connected" }?.let { "Connected to ${it.name}" }
-                                ?: "Copies sync when connected to your PC",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = muted
-                        )
-                    }
-                    Text(
-                        if (s?.devices?.any { it.state == "Connected" } == true) "●" else "○",
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                }
-            }
+            OneUiHeader(
+                kicker = "Milestone 2",
+                title = "Live Clipboard",
+                subtitle = "Encrypted local clipboard history synchronized across devices."
+            )
         }
 
-        // Privacy note
+        // Privacy banner
         item {
             Surface(
-                color = card.copy(alpha = 0.6f),
-                shape = RoundedCornerShape(metrics.card),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                shape = RoundedCornerShape(metrics.cardRadius),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    Modifier.padding(metrics.medium),
+                    modifier = Modifier.padding(metrics.medium),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(metrics.small)
                 ) {
-                    Text("🛡️", style = MaterialTheme.typography.bodyMedium)
+                    Text("🛡️", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "Sensitive content (passwords, credit cards, private markers) is never synced.",
+                        text = "Credit card Luhn validation and OS privacy flags active. Confidential clips are excluded.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = muted
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         }
 
-        // Quick text send card
+        // Quick send text card
         item {
-            Surface(color = card, shape = RoundedCornerShape(metrics.card)) {
-                Column(
-                    Modifier.fillMaxWidth().padding(metrics.medium),
-                    verticalArrangement = Arrangement.spacedBy(metrics.small)
-                ) {
-                    Text("Quick Send", style = MaterialTheme.typography.titleMedium)
-                    OutlinedTextField(
-                        value = sendText,
-                        onValueChange = { sendText = it },
-                        placeholder = { Text("Type text to sync to PC...") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = false,
-                        maxLines = 3
-                    )
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        Button(
-                            onClick = {
-                                if (sendText.isNotBlank()) {
-                                    val t = sendText
-                                    sendText = ""
-                                    scope.launch(Dispatchers.IO) {
-                                        runCatching { app.clipboardSendText(t) }
-                                        loadHistory()
-                                    }
+            CrossDeckCard {
+                Text(
+                    text = "Quick Send",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = sendText,
+                    onValueChange = { sendText = it },
+                    placeholder = { Text("Type text to send to PC…") },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 3
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Button(
+                        onClick = {
+                            if (sendText.isNotBlank()) {
+                                val t = sendText
+                                sendText = ""
+                                scope.launch(Dispatchers.IO) {
+                                    runCatching { app.clipboardSendText(t) }
+                                    loadHistory()
                                 }
-                            },
-                            enabled = sendText.isNotBlank()
-                        ) {
-                            Text("Send to PC")
-                        }
+                            }
+                        },
+                        enabled = sendText.isNotBlank(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Send to PC")
                     }
                 }
             }
@@ -414,15 +571,14 @@ class MainActivity : ComponentActivity() {
         // Search & Filters
         item {
             Column(verticalArrangement = Arrangement.spacedBy(metrics.small)) {
-                OutlinedTextField(
+                SearchField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search clipboard history...") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
+                    placeholder = "Search clipboard history…"
                 )
+
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(metrics.small),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     FilterChip(
@@ -438,7 +594,7 @@ class MainActivity : ComponentActivity() {
                     FilterChip(
                         selected = kindFilter == "link",
                         onClick = { kindFilter = if (kindFilter == "link") null else "link" },
-                        label = { Text("Link") }
+                        label = { Text("Links") }
                     )
                     FilterChip(
                         selected = pinnedOnly,
@@ -449,259 +605,538 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        if (clipError != null) {
-            item { MessageCard("Error: $clipError", card, MaterialTheme.colorScheme.error) }
-        }
-
         if (clipList.isEmpty()) {
             item {
-                Surface(color = card, shape = RoundedCornerShape(metrics.card)) {
-                    Box(Modifier.fillMaxWidth().padding(metrics.large), contentAlignment = Alignment.Center) {
-                        Text("No clipboard history items found.", color = muted)
-                    }
-                }
+                EmptyStateView(
+                    glyph = "📋",
+                    title = "No clips in history",
+                    description = if (searchQuery.isNotEmpty()) "No items match your search." else "Copy anything on this phone or your PC to sync instantly."
+                )
             }
         }
 
         items(clipList, key = { it.id }) { item ->
-            Surface(
-                color = card,
-                shape = RoundedCornerShape(metrics.card),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.fillMaxWidth().padding(metrics.medium)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+            CrossDeckCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(8.dp)
                     ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
-                            shape = RoundedCornerShape(8.dp)
+                        Text(
+                            text = item.kind.uppercase(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    runCatching {
+                                        app.command("""{"action":"pin_clipboard","id":"${item.id}","pinned":${!item.pinned}}""")
+                                    }
+                                    loadHistory()
+                                }
+                            },
+                            modifier = Modifier.size(36.dp)
                         ) {
-                            Text(
-                                item.kind.uppercase(),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
+                            Text(if (item.pinned) "📌" else "📍", fontSize = 16.sp)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            IconButton(
-                                onClick = {
-                                    scope.launch(Dispatchers.IO) {
-                                        runCatching {
-                                            app.command("""{"action":"pin_clipboard","id":"${item.id}","pinned":${!item.pinned}}""")
-                                        }
-                                        loadHistory()
-                                    }
-                                },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Text(if (item.pinned) "📌" else "📍", style = MaterialTheme.typography.bodySmall)
-                            }
-                            IconButton(
-                                onClick = {
-                                    scope.launch(Dispatchers.IO) {
-                                        runCatching {
-                                            val json = app.clipboardGet(item.id)
-                                            val root = org.json.JSONObject(json)
-                                            val payload = root.optJSONObject("payload")
-                                            val textToCopy = when {
-                                                payload?.has("Text") == true -> payload.getString("Text")
-                                                payload?.has("Link") == true -> payload.getString("Link")
-                                                payload?.has("Html") == true -> {
-                                                    val h = payload.optJSONObject("Html")
-                                                    h?.optString("plain_text")?.takeIf { it.isNotBlank() } ?: h?.optString("html")
-                                                }
-                                                payload?.has("type") == true -> when (payload.getString("type")) {
-                                                    "text", "link" -> payload.optString("data", payload.optString("content"))
-                                                    "html" -> payload.optJSONObject("data")?.optString("plain")
-                                                    else -> null
-                                                }
-                                                else -> root.optString("preview").takeIf { it.isNotBlank() }
+
+                        IconButton(
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    runCatching {
+                                        val json = app.clipboardGet(item.id)
+                                        val root = JSONObject(json)
+                                        val payload = root.optJSONObject("payload")
+                                        val textToCopy = when {
+                                            payload?.has("Text") == true -> payload.getString("Text")
+                                            payload?.has("Link") == true -> payload.getString("Link")
+                                            payload?.has("Html") == true -> {
+                                                val h = payload.optJSONObject("Html")
+                                                h?.optString("plain_text")?.takeIf { it.isNotBlank() } ?: h?.optString("html")
                                             }
-                                            if (textToCopy != null) {
-                                                withContext(Dispatchers.Main) {
-                                                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                    cb.setPrimaryClip(ClipData.newPlainText("CrossDeck", textToCopy))
-                                                    copiedId = item.id
-                                                    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
-                                                }
+                                            else -> root.optString("preview").takeIf { it.isNotBlank() }
+                                        }
+                                        if (textToCopy != null) {
+                                            withContext(Dispatchers.Main) {
+                                                val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cb.setPrimaryClip(ClipData.newPlainText("CrossDeck", textToCopy))
+                                                copiedId = item.id
+                                                Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
                                             }
                                         }
                                     }
-                                },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Text(if (copiedId == item.id) "✓" else "📋", style = MaterialTheme.typography.bodySmall)
-                            }
-                            IconButton(
-                                onClick = {
-                                    scope.launch(Dispatchers.IO) {
-                                        runCatching {
-                                            app.command("""{"action":"delete_clipboard","id":"${item.id}"}""")
-                                        }
-                                        loadHistory()
+                                }
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Text(if (copiedId == item.id) "✓" else "📋", fontSize = 16.sp)
+                        }
+
+                        IconButton(
+                            onClick = {
+                                scope.launch(Dispatchers.IO) {
+                                    runCatching {
+                                        app.command("""{"action":"delete_clipboard","id":"${item.id}"}""")
                                     }
-                                },
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Text("✕", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                            }
+                                    loadHistory()
+                                }
+                            },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Text("✕", fontSize = 14.sp, color = MaterialTheme.colorScheme.error)
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        item.preview,
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 4
-                    )
                 }
+
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = item.preview,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 4
+                )
             }
         }
     }
 }
 
-@Composable private fun DevicesScreen(s: Snapshot?, loadError: String?, app: CrossDeckApplication, card: Color, muted: Color, modifier: Modifier = Modifier) {
+// SCREEN 3: DEVICES & PAIRING (M1)
+@Composable
+private fun DevicesScreen(
+    snapshot: Snapshot?,
+    loadError: String?,
+    app: CrossDeckApplication,
+    modifier: Modifier = Modifier
+) {
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
     var revoking by remember { mutableStateOf<Device?>(null) }
     var renameOpen by remember { mutableStateOf(false) }
-    var newName by remember(s?.name) { mutableStateOf(s?.name.orEmpty()) }
+    var newName by remember(snapshot?.name) { mutableStateOf(snapshot?.name.orEmpty()) }
     val context = LocalContext.current
     val metrics = LocalMetrics.current
-    Box(modifier.fillMaxSize()) {
-    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(metrics.large), verticalArrangement = Arrangement.spacedBy(metrics.small * 2)) {
-        item { Text("Devices", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold); Text("Pair only after both screens show the same code.", color = muted) }
-        if (s != null) item {
-            Surface(color = card, shape = RoundedCornerShape(metrics.card)) {
-                Row(Modifier.fillMaxWidth().padding(metrics.medium), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { Text("This phone", style = MaterialTheme.typography.labelMedium, color = muted); Text(s.name, style = MaterialTheme.typography.titleMedium) }
-                    TextButton(onClick = { newName = s.name; renameOpen = true }) { Text("Rename") }
-                }
-            }
-        }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = metrics.large, vertical = metrics.medium),
+        verticalArrangement = Arrangement.spacedBy(metrics.medium)
+    ) {
         item {
-            Button(enabled = !busy, onClick = { busy = true; failure = null; (context as ComponentActivity).lifecycleScope.launch { runCatching { withContext(Dispatchers.IO) { app.command("""{"action":"discover"}""") } }.onFailure { failure = it.message }.also { busy = false } } }, modifier = Modifier.fillMaxWidth().height(54.dp)) { Text(if (busy) "Searching nearby…" else "Find a device") }
+            OneUiHeader(
+                kicker = "Milestone 1",
+                title = "Device Pairing",
+                subtitle = "Bilateral verification code. Connect once, reconnects automatically."
+            )
         }
-        if (loadError != null) item { MessageCard(loadError, card, muted) }
-        if (failure != null) item { MessageCard(failure!!, card, muted) }
-        if (s?.pairing != null) item {
-            val p = s.pairing
-            Surface(color = card, shape = RoundedCornerShape(metrics.surface)) {
-                Column(Modifier.fillMaxWidth().padding(metrics.large), verticalArrangement = Arrangement.spacedBy(metrics.small * 2)) {
-                    Text("Verify this device", style = MaterialTheme.typography.titleLarge)
-                    Text("Pairing with ${p.name}. Compare this number on both devices.", color = muted)
-                    Text(p.code, style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.primary)
-                    Text("Expires in ${p.seconds}s${if (p.confirmed) " · confirmed here" else " · waiting for your confirmation"}", color = muted)
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Button(enabled = !p.confirmed, onClick = { (context as ComponentActivity).lifecycleScope.launch { runCatching { withContext(Dispatchers.IO) { app.command(JSONObject().put("action", "confirm").put("id", p.id).toString()) } }.onFailure { failure = it.message } } }, modifier = Modifier.weight(1f)) { Text("Codes match") }
-                        OutlinedButton(onClick = { (context as ComponentActivity).lifecycleScope.launch { runCatching { withContext(Dispatchers.IO) { app.command(JSONObject().put("action", "reject").put("id", p.id).toString()) } }.onFailure { failure = it.message } } }) { Text("Reject") }
+
+        if (snapshot != null) {
+            item {
+                CrossDeckCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("This Phone", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(snapshot.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        }
+                        TextButton(onClick = { newName = snapshot.name; renameOpen = true }) {
+                            Text("Rename")
+                        }
                     }
-                    Text("The other device must confirm too. No data is shared until both sides agree.", style = MaterialTheme.typography.bodySmall, color = muted)
                 }
             }
         }
-        val devices = s?.devices.orEmpty()
-        if (s != null && devices.isEmpty()) item { MessageCard("No trusted devices yet. Keep both apps open and tap Find a device.", card, muted) }
-        items(devices, key = { it.id }) { d ->
-            Surface(color = card, shape = RoundedCornerShape(metrics.card)) {
-                Column(Modifier.fillMaxWidth().padding(metrics.medium), verticalArrangement = Arrangement.spacedBy(metrics.small)) {
-                    Text(d.name, style = MaterialTheme.typography.titleMedium)
-                    Text("${d.state.humanize()} · ${d.address.ifBlank { "Nearby" }}", color = muted)
-                    Text(if (d.trusted) "Trusted on this phone" else "Not trusted", style = MaterialTheme.typography.labelMedium, color = muted)
-                    if (d.trusted) TextButton(onClick = { revoking = d }) { Text("Revoke trust") }
-                    else Button(enabled = !busy, onClick = {
-                        busy = true
-                        failure = null
-                        (context as ComponentActivity).lifecycleScope.launch {
-                            runCatching { withContext(Dispatchers.IO) { app.command(JSONObject().put("action", "pair").put("id", d.id).toString()) } }
-                                .onFailure { failure = it.message }
-                                .also { busy = false }
+
+        // Scan nearby button
+        item {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    failure = null
+                    (context as ComponentActivity).lifecycleScope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) { app.command("""{"action":"discover"}""") }
+                        }.onFailure { failure = it.message }.also { busy = false }
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+            ) {
+                Text(if (busy) "Searching nearby subnet…" else "Find a Device")
+            }
+        }
+
+        // Active pairing card
+        if (snapshot?.pairing != null) {
+            val p = snapshot.pairing
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(metrics.cardRadius),
+                    border = androidx.compose.foundation.BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(metrics.large),
+                        verticalArrangement = Arrangement.spacedBy(metrics.small * 2)
+                    ) {
+                        Text("Verify This Device", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text("Pairing with ${p.name}. Both screens must display the exact same code:", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = p.code,
+                            style = MaterialTheme.typography.displayMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            letterSpacing = 6.sp
+                        )
+                        Text("Expires in ${p.seconds}s${if (p.confirmed) " · confirmed on this phone" else " · waiting for your confirmation"}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                enabled = !p.confirmed,
+                                onClick = {
+                                    (context as ComponentActivity).lifecycleScope.launch {
+                                        runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                app.command(JSONObject().put("action", "confirm").put("id", p.id).toString())
+                                            }
+                                        }.onFailure { failure = it.message }
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Codes Match")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    (context as ComponentActivity).lifecycleScope.launch {
+                                        runCatching {
+                                            withContext(Dispatchers.IO) {
+                                                app.command(JSONObject().put("action", "reject").put("id", p.id).toString())
+                                            }
+                                        }.onFailure { failure = it.message }
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Reject")
+                            }
                         }
-                    }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Pair with ${d.name}" }) { Text("Pair device") }
+                    }
+                }
+            }
+        }
+
+        val devices = snapshot?.devices.orEmpty()
+        if (snapshot != null && devices.isEmpty()) {
+            item {
+                EmptyStateView(
+                    glyph = "📱",
+                    title = "No trusted devices yet",
+                    description = "Keep CrossDeck open on your PC and tap Find a Device to pair."
+                )
+            }
+        }
+
+        items(devices, key = { it.id }) { d ->
+            CrossDeckCard {
+                Text(d.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("${d.state.humanize()} · ${d.address.ifBlank { "LAN" }}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
+                if (d.trusted) {
+                    TextButton(onClick = { revoking = d }) {
+                        Text("Revoke trust", color = MaterialTheme.colorScheme.error)
+                    }
+                } else {
+                    Button(
+                        enabled = !busy,
+                        onClick = {
+                            busy = true
+                            failure = null
+                            (context as ComponentActivity).lifecycleScope.launch {
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        app.command(JSONObject().put("action", "pair").put("id", d.id).toString())
+                                    }
+                                }.onFailure { failure = it.message }.also { busy = false }
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Pair with ${d.name}")
+                    }
                 }
             }
         }
     }
-    revoking?.let { device -> AlertDialog(
-        onDismissRequest = { revoking = null },
-        title = { Text("Revoke ${device.name}?") },
-        text = { Text("This removes this phone’s saved trust and closes its active connection. You can pair again later.") },
-        confirmButton = { TextButton(onClick = { revoking = null; (context as ComponentActivity).lifecycleScope.launch { runCatching { withContext(Dispatchers.IO) { app.command(JSONObject().put("action", "revoke").put("id", device.id).toString()) } }.onFailure { failure = it.message } } }) { Text("Revoke device") } },
-        dismissButton = { TextButton(onClick = { revoking = null }) { Text("Keep trusted") } }
-    ) }
-    if (renameOpen) AlertDialog(
-        onDismissRequest = { renameOpen = false },
-        title = { Text("Name this phone") },
-        text = { OutlinedTextField(value = newName, onValueChange = { if (it.length <= 64) newName = it }, label = { Text("Device name") }, singleLine = true) },
-        confirmButton = { TextButton(enabled = newName.isNotBlank(), onClick = { (context as ComponentActivity).lifecycleScope.launch { runCatching { withContext(Dispatchers.IO) { app.command(JSONObject().put("action", "rename").put("name", newName).toString()) } }.onSuccess { renameOpen = false }.onFailure { failure = it.message } } }) { Text("Save name") } },
-        dismissButton = { TextButton(onClick = { renameOpen = false }) { Text("Cancel") } }
-    )
+
+    revoking?.let { device ->
+        AlertDialog(
+            onDismissRequest = { revoking = null },
+            title = { Text("Revoke ${device.name}?") },
+            text = { Text("Removes bilateral trust. You will need to pair again to reconnect.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    revoking = null
+                    (context as ComponentActivity).lifecycleScope.launch {
+                        runCatching {
+                            withContext(Dispatchers.IO) {
+                                app.command(JSONObject().put("action", "revoke").put("id", device.id).toString())
+                            }
+                        }.onFailure { failure = it.message }
+                    }
+                }) { Text("Revoke", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { revoking = null }) { Text("Cancel") } }
+        )
+    }
+
+    if (renameOpen) {
+        AlertDialog(
+            onDismissRequest = { renameOpen = false },
+            title = { Text("Rename Phone") },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { if (it.length <= 64) newName = it },
+                    label = { Text("Device name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = newName.isNotBlank(),
+                    onClick = {
+                        (context as ComponentActivity).lifecycleScope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) {
+                                    app.command(JSONObject().put("action", "rename").put("name", newName).toString())
+                                }
+                            }.onSuccess { renameOpen = false }.onFailure { failure = it.message }
+                        }
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { renameOpen = false }) { Text("Cancel") } }
+        )
     }
 }
 
-@Composable private fun MessageCard(text: String, card: Color, muted: Color) { val metrics = LocalMetrics.current; Surface(color = card, shape = RoundedCornerShape(metrics.card)) { Text(text, Modifier.fillMaxWidth().padding(metrics.medium), color = muted) } }
-@Composable private fun SimpleScreen(title: String, modifier: Modifier = Modifier) { Column(modifier.fillMaxSize().statusBarsPadding().padding(LocalMetrics.current.large), verticalArrangement = Arrangement.Center) { Text(title, style = MaterialTheme.typography.headlineLarge); Text("This space is being built after secure pairing.", color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+// SCREEN 4: DECK SCAFFOLD
+@Composable
+private fun DeckScreen(modifier: Modifier = Modifier) {
+    val metrics = LocalMetrics.current
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = metrics.large, vertical = metrics.medium),
+        verticalArrangement = Arrangement.spacedBy(metrics.medium)
+    ) {
+        item {
+            OneUiHeader(
+                kicker = "Macro Pad",
+                title = "Deck Foundation",
+                subtitle = "Programmable tactile action pads for desktop automation."
+            )
+        }
 
-@Composable private fun SettingsScreen(app: CrossDeckApplication, dark: Boolean, followsSystem: Boolean, solid: Boolean, setDark: (Boolean) -> Unit, followSystem: () -> Unit, setSolid: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+        item {
+            CrossDeckCard {
+                Text("Tactile Action Grid", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text("Tap any macro key to test the tactile responsive spring behavior.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(16.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    listOf("Paste #1", "Play/Pause", "Mute PC", "Lock PC").forEach { label ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(80.dp)
+                                .clickable { }
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(6.dp)) {
+                                Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// SCREEN 5: SETTINGS
+@Composable
+private fun SettingsScreen(
+    app: CrossDeckApplication,
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    selectedAccentHex: String,
+    onAccentChange: (String) -> Unit,
+    solid: Boolean,
+    onSolidChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
     val context = LocalContext.current
     val metrics = LocalMetrics.current
     var nearbyStatus by remember { mutableStateOf(app.nearbyStatus()) }
     val notificationManager = remember { context.getSystemService(NotificationManager::class.java) }
-    var notificationPermissionGranted by remember { mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) }
-    var notificationsEnabled by remember { mutableStateOf(notificationManager.areNotificationsEnabled() && notificationPermissionGranted) }
-    var notificationRequestAttempted by rememberSaveable { mutableStateOf(false) }
-    val nearbyPermissions = remember { arrayOf(android.Manifest.permission.BLUETOOTH_SCAN, android.Manifest.permission.BLUETOOTH_ADVERTISE, android.Manifest.permission.BLUETOOTH_CONNECT) }
+    var notificationPermissionGranted by remember {
+        mutableStateOf(Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED)
+    }
+    var notificationsEnabled by remember {
+        mutableStateOf(notificationManager.areNotificationsEnabled() && notificationPermissionGranted)
+    }
+
+    val nearbyPermissions = remember {
+        arrayOf(android.Manifest.permission.BLUETOOTH_SCAN, android.Manifest.permission.BLUETOOTH_ADVERTISE, android.Manifest.permission.BLUETOOTH_CONNECT)
+    }
     val nearbyPermissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result.values.all { it }) context.startForegroundService(Intent(context, ConnectionService::class.java).setAction(ConnectionService.ACTION_REFRESH_NEARBY))
-        else app.setNearbyStatus("Nearby device permission was not granted")
+        if (result.values.all { it }) {
+            context.startForegroundService(Intent(context, ConnectionService::class.java).setAction(ConnectionService.ACTION_REFRESH_NEARBY))
+        } else {
+            app.setNearbyStatus("Nearby device permission was not granted")
+        }
     }
-    val notificationPermissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        notificationRequestAttempted = true
-        notificationPermissionGranted = granted
-        notificationsEnabled = granted && notificationManager.areNotificationsEnabled()
-    }
+
     LaunchedEffect(app) {
         while (isActive) {
             nearbyStatus = app.nearbyStatus()
             notificationPermissionGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
             notificationsEnabled = notificationManager.areNotificationsEnabled() && notificationPermissionGranted
-            delay(900)
+            delay(1000)
         }
     }
-    Column(modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState()).padding(metrics.large), verticalArrangement = Arrangement.spacedBy(metrics.medium)) {
-        Text("Settings", style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.SemiBold)
-        Text("Appearance", style = MaterialTheme.typography.titleLarge)
-        Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Dark theme"); Text("Use darker surfaces", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }; Switch(checked = dark, onCheckedChange = setDark) }
-        TextButton(onClick = followSystem, enabled = !followsSystem) { Text(if (followsSystem) "Following device theme" else "Use device theme") }
-        Row(verticalAlignment = Alignment.CenterVertically) { Column(Modifier.weight(1f)) { Text("Solid surfaces"); Text("Reduce decorative transparency", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }; Switch(checked = solid, onCheckedChange = setSolid) }
-        Text("CrossDeck reconnects automatically after Android has rejoined WiFi. Radio setup can take a few seconds.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Nearby discovery", style = MaterialTheme.typography.titleLarge)
-        Text("Optional Bluetooth scan and advertisement carry only the generic CrossDeck service ID. They never identify or trust a device; encrypted pairing still needs both screens.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(nearbyStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedButton(onClick = {
-            if (nearbyPermissions.all { context.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }) context.startForegroundService(Intent(context, ConnectionService::class.java).setAction(ConnectionService.ACTION_REFRESH_NEARBY))
-            else nearbyPermissionRequest.launch(nearbyPermissions)
-        }, modifier = Modifier.fillMaxWidth()) { Text(if (nearbyStatus == "Nearby discovery active") "Refresh nearby discovery" else "Enable nearby discovery") }
-        if (nearbyStatus == "Bluetooth is off") OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }, modifier = Modifier.fillMaxWidth()) { Text("Open Bluetooth settings") }
-        Text("Android and some phone makers limit background work. These links open system settings; CrossDeck cannot change those permissions for you.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("CrossDeck uses a quiet persistent notification to show its background connection status. Android 13 and later needs notification permission for it to appear in the notification shade.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text("Connection notification: ${if (notificationsEnabled) "enabled" else if (!notificationPermissionGranted) "permission not granted" else "disabled in system settings"}", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        OutlinedButton(onClick = {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationPermissionGranted && !notificationRequestAttempted) {
-                notificationPermissionRequest.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            } else {
-                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                try { context.startActivity(intent) }
-                catch (_: ActivityNotFoundException) { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) }
-            }
-        }, modifier = Modifier.fillMaxWidth()) {
-            Text(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationPermissionGranted && !notificationRequestAttempted) "Allow notifications" else "Notification settings")
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = metrics.large, vertical = metrics.medium),
+        verticalArrangement = Arrangement.spacedBy(metrics.medium)
+    ) {
+        item {
+            OneUiHeader(
+                kicker = "Preferences",
+                title = "Settings",
+                subtitle = "Themes, accents, permissions and background execution."
+            )
         }
-        OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }, modifier = Modifier.fillMaxWidth()) { Text("Review battery restrictions") }
-        OutlinedButton(onClick = { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())) }, modifier = Modifier.fillMaxWidth()) { Text("Notifications and app permissions") }
-        Text("For automatic startup, check your phone maker’s Autostart setting if available. Its location and behavior vary by model.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+        // Appearance
+        item {
+            CrossDeckCard {
+                Text("Appearance", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(12.dp))
+
+                Text("Theme Mode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        ThemeMode.SYSTEM to "System",
+                        ThemeMode.LIGHT to "Light",
+                        ThemeMode.DARK to "Dark",
+                        ThemeMode.AMOLED to "AMOLED"
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = themeMode == mode,
+                            onClick = { onThemeModeChange(mode) },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                Text("Accent Palette", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                AccentSelector(
+                    selectedHex = selectedAccentHex,
+                    onSelectHex = onAccentChange
+                )
+
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Solid Surfaces", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text("Disable decorative transparency", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = solid, onCheckedChange = onSolidChange)
+                }
+            }
+        }
+
+        // System Permissions
+        item {
+            CrossDeckCard {
+                Text("Permissions & Background Service", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "CrossDeck requires foreground service and notifications to maintain background synchronization.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(12.dp))
+
+                OutlinedButton(
+                    onClick = {
+                        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                        try { context.startActivity(intent) }
+                        catch (_: ActivityNotFoundException) {
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()))
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (notificationsEnabled) "Notification Settings (Enabled)" else "Grant Notification Permission")
+                }
+
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = { context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Review Battery Restrictions")
+                }
+
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        if (nearbyPermissions.all { context.checkSelfPermission(it) == android.content.pm.PackageManager.PERMISSION_GRANTED }) {
+                            context.startForegroundService(Intent(context, ConnectionService::class.java).setAction(ConnectionService.ACTION_REFRESH_NEARBY))
+                        } else {
+                            nearbyPermissionRequest.launch(nearbyPermissions)
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (nearbyStatus == "Nearby discovery active") "Refresh Nearby Discovery" else "Enable Bluetooth Nearby Discovery")
+                }
+            }
+        }
     }
 }

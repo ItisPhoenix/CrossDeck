@@ -20,7 +20,7 @@ use tokio::{
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 
 pub const PORT: u16 = 45455;
-const MAX_PAYLOAD: usize = 6 * 1024 * 1024;
+const MAX_PAYLOAD: usize = 16 * 1024 * 1024;
 const MAX_FRAME: usize = MAX_PAYLOAD + 9;
 const MAX_PENDING: usize = 8;
 const HEARTBEAT: Duration = Duration::from_millis(250);

@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-pub const MAX_FRAME: usize = 6 * 1024 * 1024;
+pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Message {
