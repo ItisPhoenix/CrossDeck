@@ -18,6 +18,39 @@ pub enum Message {
     Clipboard {
         item: clipboard::ClipboardItem,
     },
+    TransferOffer {
+        manifest: transfer::TransferManifest,
+    },
+    TransferAccept {
+        transfer_id: String,
+        accepted: bool,
+        reason: Option<String>,
+        resume_offsets: Vec<(u32, u64)>,
+    },
+    TransferChunk {
+        header: transfer::ChunkHeader,
+        data: Vec<u8>,
+    },
+    TransferPause {
+        transfer_id: String,
+    },
+    TransferResume {
+        transfer_id: String,
+        file_index: u32,
+        offset: u64,
+    },
+    TransferCancel {
+        transfer_id: String,
+        reason: String,
+    },
+    TransferAck {
+        transfer_id: String,
+        file_index: u32,
+        offset: u64,
+    },
+    TransferCompleted {
+        transfer_id: String,
+    },
 }
 pub fn encode(message: &Message) -> Result<Vec<u8>, String> {
     let mut result = vec![1];
@@ -29,7 +62,11 @@ pub fn encode(message: &Message) -> Result<Vec<u8>, String> {
 }
 pub fn decode(bytes: &[u8]) -> Result<Message, String> {
     if bytes.first() != Some(&1) || bytes.len() > MAX_FRAME {
-        return Err("unsupported control frame".into());
+        return Err(format!(
+            "unsupported control frame (len={}, first={:?})",
+            bytes.len(),
+            bytes.first()
+        ));
     }
     let (message, remaining): (Message, &[u8]) =
         postcard::take_from_bytes(&bytes[1..]).map_err(|e| e.to_string())?;

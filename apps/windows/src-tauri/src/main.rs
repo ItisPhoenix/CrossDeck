@@ -59,6 +59,81 @@ fn clipboard_send_text(
 ) -> Result<(), String> {
     service.clipboard_send_text(text)
 }
+#[tauri::command]
+fn transfer_send_files(
+    service: tauri::State<'_, ServiceState>,
+    peer_id: String,
+    paths: Vec<String>,
+    priority: Option<String>,
+) -> Result<String, String> {
+    service.transfer_send_files(peer_id, paths, priority)
+}
+#[tauri::command]
+fn transfer_pause(
+    service: tauri::State<'_, ServiceState>,
+    transfer_id: String,
+) -> Result<(), String> {
+    service.transfer_pause(transfer_id)
+}
+#[tauri::command]
+fn transfer_resume(
+    service: tauri::State<'_, ServiceState>,
+    transfer_id: String,
+) -> Result<(), String> {
+    service.transfer_resume(transfer_id)
+}
+#[tauri::command]
+fn transfer_cancel(
+    service: tauri::State<'_, ServiceState>,
+    transfer_id: String,
+    reason: String,
+) -> Result<(), String> {
+    service.transfer_cancel(transfer_id, reason)
+}
+#[tauri::command]
+fn transfer_get_progress(
+    service: tauri::State<'_, ServiceState>,
+    transfer_id: String,
+) -> Result<Option<platform_android_bridge::BridgeTransferProgress>, String> {
+    Ok(service.transfer_get_progress(transfer_id))
+}
+#[tauri::command]
+fn transfer_list(
+    service: tauri::State<'_, ServiceState>,
+    limit: u32,
+) -> Result<String, String> {
+    service.transfer_list(limit)
+}
+#[tauri::command]
+fn transfer_get_download_dir(
+    service: tauri::State<'_, ServiceState>,
+) -> Result<String, String> {
+    service.transfer_get_download_dir()
+}
+#[tauri::command]
+fn transfer_set_download_dir(
+    service: tauri::State<'_, ServiceState>,
+    dir: String,
+) -> Result<(), String> {
+    service.transfer_set_download_dir(dir)
+}
+#[tauri::command]
+fn open_file(service: tauri::State<'_, ServiceState>, path: String) -> Result<(), String> {
+    service.open_file(path)
+}
+#[tauri::command]
+fn show_in_folder(service: tauri::State<'_, ServiceState>, path: String) -> Result<(), String> {
+    service.show_in_folder(path)
+}
+#[tauri::command]
+fn set_explorer_integration(enabled: bool) -> Result<(), String> {
+    if enabled {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        platform_windows::register_explorer_context_menu(&exe)
+    } else {
+        platform_windows::unregister_explorer_context_menu()
+    }
+}
 fn main() {
     let context = tauri::generate_context!();
     let title = context
@@ -85,7 +160,18 @@ fn main() {
             clipboard_pin,
             clipboard_delete,
             clipboard_clear,
-            clipboard_send_text
+            clipboard_send_text,
+            transfer_send_files,
+            transfer_pause,
+            transfer_resume,
+            transfer_cancel,
+            transfer_get_progress,
+            transfer_list,
+            transfer_get_download_dir,
+            transfer_set_download_dir,
+            open_file,
+            show_in_folder,
+            set_explorer_integration
         ])
         .setup(|app| {
             app.manage(ServiceState::start(app));

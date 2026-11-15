@@ -43,6 +43,16 @@ class CrossDeckApplication : Application() {
     fun clipboardPollLatest(): String? = client?.clipboardPollLatest()
     fun clipboardWaitLatest(timeoutMs: Long): uniffi.platform_android_bridge.BridgeClipboardItem? =
         client?.clipboardWaitLatest(timeoutMs.toUInt())
+    fun transferSendFiles(peerId: String, paths: List<String>, priority: String?): String =
+        client().transferSendFiles(peerId, paths, priority)
+    fun transferPause(transferId: String) = client().transferPause(transferId)
+    fun transferResume(transferId: String) = client().transferResume(transferId)
+    fun transferCancel(transferId: String, reason: String) = client().transferCancel(transferId, reason)
+    fun transferGetProgress(transferId: String): uniffi.platform_android_bridge.BridgeTransferProgress? =
+        client().transferGetProgress(transferId)
+    fun transferList(limit: Long): String = client().transferList(limit.toUInt())
+    fun transferGetDownloadDir(): String = client().transferGetDownloadDir()
+    fun transferSetDownloadDir(dir: String) = client().transferSetDownloadDir(dir)
     fun nearbyStatus() = nearbyStatus
     fun setNearbyStatus(status: String) { nearbyStatus = status }
     fun shutdown() {

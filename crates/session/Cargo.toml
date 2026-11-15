@@ -10,6 +10,7 @@ store = { path = "../store", version = "=3.0.0-m1" }
 transport = { path = "../transport", version = "=3.0.0-m1" }
 discovery = { path = "../discovery", version = "=3.0.0-m1" }
 clipboard = { path = "../clipboard", version = "=3.0.0-m1" }
+transfer = { path = "../transfer", version = "=3.0.0-m1" }
 quinn.workspace = true
 tokio.workspace = true
 serde.workspace = true

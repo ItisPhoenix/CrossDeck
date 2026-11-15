@@ -113,6 +113,53 @@ private fun String.humanize() = when (this) {
 }
 
 class MainActivity : ComponentActivity() {
+    private var onSharePathsListener: ((List<String>) -> Unit)? = null
+
+    private fun handleIncomingShare(intent: Intent?) {
+        if (intent == null) return
+        val uris = when (intent.action) {
+            Intent.ACTION_SEND -> {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                listOfNotNull(uri)
+            }
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)
+                }
+                list ?: emptyList()
+            }
+            else -> emptyList()
+        }
+        if (uris.isEmpty()) return
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            val stagingDir = java.io.File(cacheDir, "transfer_staging").apply { mkdirs() }
+            val paths = uris.mapNotNull { uri ->
+                runCatching {
+                    val name = queryFileName(this@MainActivity, uri) ?: "shared_${System.currentTimeMillis()}"
+                    val target = java.io.File(stagingDir, name)
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        target.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    target.absolutePath
+                }.getOrNull()
+            }
+            if (paths.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    onSharePathsListener?.invoke(paths)
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as CrossDeckApplication
@@ -122,6 +169,7 @@ class MainActivity : ComponentActivity() {
                 runCatching { app.clipboardSendText(text) }
             }
         }
+        handleIncomingShare(intent)
 
         setContent {
             var themeMode by rememberSaveable { mutableStateOf(ThemeMode.SYSTEM) }
@@ -133,6 +181,15 @@ class MainActivity : ComponentActivity() {
             var tab by rememberSaveable { mutableIntStateOf(0) }
             var activityVisible by remember { mutableStateOf(false) }
             var openedPairingWindow by remember { mutableStateOf(false) }
+            var pendingSharedPaths by remember { mutableStateOf<List<String>?>(null) }
+
+            DisposableEffect(Unit) {
+                onSharePathsListener = { paths ->
+                    pendingSharedPaths = paths
+                    tab = 2
+                }
+                onDispose { onSharePathsListener = null }
+            }
 
             DisposableEffect(snapshot?.state) {
                 if (snapshot?.state in setOf("Pairing", "Discovering")) {
@@ -287,9 +344,10 @@ class MainActivity : ComponentActivity() {
                                     val navItems = listOf(
                                         Triple("Link", "⌂", 0),
                                         Triple("Clipboard", "📋", 1),
-                                        Triple("Devices", "📱", 2),
-                                        Triple("Deck", "▦", 3),
-                                        Triple("Settings", "⚙", 4)
+                                        Triple("Files", "📁", 2),
+                                        Triple("Devices", "📱", 3),
+                                        Triple("Deck", "▦", 4),
+                                        Triple("Settings", "⚙", 5)
                                     )
                                     navItems.forEach { (label, iconGlyph, index) ->
                                         NavigationBarItem(
@@ -305,9 +363,16 @@ class MainActivity : ComponentActivity() {
                             when (tab) {
                                 0 -> LinkScreen(snapshot, error, app, onNavigate = { tab = it }, Modifier.padding(padding))
                                 1 -> ClipboardScreen(snapshot, app, Modifier.padding(padding))
-                                2 -> DevicesScreen(snapshot, error, app, Modifier.padding(padding))
-                                3 -> DeckScreen(Modifier.padding(padding))
-                                4 -> SettingsScreen(
+                                2 -> FilesScreen(
+                                    snapshot = snapshot,
+                                    app = app,
+                                    incomingSharedPaths = pendingSharedPaths,
+                                    onConsumeSharedPaths = { pendingSharedPaths = null },
+                                    modifier = Modifier.padding(padding)
+                                )
+                                3 -> DevicesScreen(snapshot, error, app, Modifier.padding(padding))
+                                4 -> DeckScreen(Modifier.padding(padding))
+                                5 -> SettingsScreen(
                                     app = app,
                                     themeMode = themeMode,
                                     onThemeModeChange = { themeMode = it },
@@ -335,6 +400,7 @@ class MainActivity : ComponentActivity() {
                 runCatching { app.clipboardSendText(text) }
             }
         }
+        handleIncomingShare(intent)
     }
 }
 
@@ -400,18 +466,18 @@ private fun LinkScreen(
                 status = if (connectedDevice != null) "Connected to ${connectedDevice.name}" else "Tap to pair or connect PC",
                 iconGlyph = "📱",
                 badgeText = if (connectedDevice != null) "Online" else "Ready",
-                onClick = { onNavigate(2) }
+                onClick = { onNavigate(3) }
             )
         }
 
         item {
             LiveTileCard(
-                kicker = "M3 · Specification",
+                kicker = "M3 · Active",
                 title = "File Transfer & Staging",
                 status = "Fast chunked streaming with automatic resume",
                 iconGlyph = "📁",
-                badgeText = "M3",
-                onClick = { onNavigate(4) }
+                badgeText = "Live",
+                onClick = { onNavigate(2) }
             )
         }
 
@@ -1135,6 +1201,485 @@ private fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(if (nearbyStatus == "Nearby discovery active") "Refresh Nearby Discovery" else "Enable Bluetooth Nearby Discovery")
+                }
+            }
+        }
+    }
+}
+
+private data class TransferHistoryItem(
+    val transferId: String,
+    val direction: String,
+    val state: String,
+    val title: String,
+    val totalBytes: Long,
+    val totalFiles: Int,
+    val createdAt: Long,
+    val savePath: String?
+) {
+    companion object {
+        fun parseList(json: String): List<TransferHistoryItem> {
+            val list = mutableListOf<TransferHistoryItem>()
+            val array = JSONArray(json)
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                list.add(
+                    TransferHistoryItem(
+                        transferId = obj.getString("transfer_id"),
+                        direction = obj.getString("direction"),
+                        state = obj.getString("state"),
+                        title = obj.optString("title", "File Transfer"),
+                        totalBytes = obj.optLong("total_bytes", 0L),
+                        totalFiles = obj.optInt("total_files", 1),
+                        createdAt = obj.optLong("created_at", 0L),
+                        savePath = obj.optString("save_path").takeIf { it.isNotEmpty() }
+                    )
+                )
+            }
+            return list
+        }
+    }
+}
+
+private fun queryFileName(context: Context, uri: android.net.Uri): String? {
+    if (uri.scheme == "content") {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (idx != -1) return cursor.getString(idx)
+            }
+        }
+    }
+    return uri.lastPathSegment
+}
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024) return String.format(java.util.Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024) return String.format(java.util.Locale.US, "%.1f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(java.util.Locale.US, "%.2f GB", gb)
+}
+
+private fun formatSpeed(bps: Long): String {
+    val mBps = bps / (1024.0 * 1024.0)
+    return if (mBps >= 1.0) {
+        String.format(java.util.Locale.US, "%.1f MB/s", mBps)
+    } else {
+        val kBps = bps / 1024.0
+        String.format(java.util.Locale.US, "%.1f KB/s", kBps)
+    }
+}
+
+// SCREEN: FILES & TRANSFERS (M3)
+@Composable
+private fun FilesScreen(
+    snapshot: Snapshot?,
+    app: CrossDeckApplication,
+    incomingSharedPaths: List<String>?,
+    onConsumeSharedPaths: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val metrics = LocalMetrics.current
+    val connectedDevice = snapshot?.devices?.firstOrNull { it.state == "Connected" && it.trusted }
+
+    var activeTransferId by remember { mutableStateOf<String?>(null) }
+    var activeProgress by remember { mutableStateOf<uniffi.platform_android_bridge.BridgeTransferProgress?>(null) }
+    var historyItems by remember { mutableStateOf<List<TransferHistoryItem>>(emptyList()) }
+    var priority by remember { mutableStateOf("normal") }
+    val downloadDir = remember { app.transferGetDownloadDir() }
+
+    fun refreshHistory() {
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                val json = app.transferList(50)
+                val list = TransferHistoryItem.parseList(json)
+                withContext(Dispatchers.Main) {
+                    historyItems = list
+                    if (activeTransferId == null) {
+                        val active = list.firstOrNull { it.state == "in_progress" || it.state == "paused" || it.state == "pending" }
+                        if (active != null) activeTransferId = active.transferId
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(activeTransferId) {
+        while (isActive) {
+            val tid = activeTransferId
+            if (tid != null) {
+                withContext(Dispatchers.IO) {
+                    val prog = app.transferGetProgress(tid)
+                    withContext(Dispatchers.Main) {
+                        activeProgress = prog
+                        if (prog == null || prog.state == "completed" || prog.state == "failed" || prog.state == "cancelled") {
+                            refreshHistory()
+                        }
+                    }
+                }
+            } else {
+                refreshHistory()
+            }
+            delay(500)
+        }
+    }
+
+    // Handle incoming shared files from share sheet
+    LaunchedEffect(incomingSharedPaths, connectedDevice) {
+        if (!incomingSharedPaths.isNullOrEmpty() && connectedDevice != null) {
+            val paths = incomingSharedPaths
+            onConsumeSharedPaths()
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    val tid = app.transferSendFiles(connectedDevice.id, paths, priority)
+                    withContext(Dispatchers.Main) {
+                        activeTransferId = tid
+                        Toast.makeText(context, "Sending ${paths.size} file(s) to ${connectedDevice.name}", Toast.LENGTH_SHORT).show()
+                    }
+                }.onFailure {
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "Transfer failed: ${it.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty() && connectedDevice != null) {
+            scope.launch(Dispatchers.IO) {
+                val stagingDir = java.io.File(context.cacheDir, "transfer_staging").apply { mkdirs() }
+                val paths = uris.mapNotNull { uri ->
+                    runCatching {
+                        val name = queryFileName(context, uri) ?: "upload_${System.currentTimeMillis()}"
+                        val target = java.io.File(stagingDir, name)
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            target.outputStream().use { output -> input.copyTo(output) }
+                        }
+                        target.absolutePath
+                    }.getOrNull()
+                }
+                if (paths.isNotEmpty()) {
+                    runCatching {
+                        val tid = app.transferSendFiles(connectedDevice.id, paths, priority)
+                        withContext(Dispatchers.Main) {
+                            activeTransferId = tid
+                            Toast.makeText(context, "Sending ${paths.size} file(s)...", Toast.LENGTH_SHORT).show()
+                        }
+                    }.onFailure {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, "Send failed: ${it.message}", Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = metrics.large, vertical = metrics.medium),
+        verticalArrangement = Arrangement.spacedBy(metrics.medium)
+    ) {
+        item {
+            OneUiHeader(
+                kicker = "Milestone 3",
+                title = "File Transfer",
+                subtitle = "High-speed peer-to-peer file transfer with auto-resume and cryptographic verification."
+            )
+        }
+
+        // Active Transfer Banner / Progress
+        val prog = activeProgress
+        if (prog != null && prog.state in setOf("in_progress", "pending", "paused")) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(20.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(16.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = prog.direction.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Text(
+                                text = when (prog.state) {
+                                    "paused" -> "Paused"
+                                    "in_progress" -> formatSpeed(prog.speedBps.toLong())
+                                    else -> prog.state
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (prog.state == "paused") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            text = prog.title,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (!prog.currentFile.isNullOrEmpty()) {
+                            Text(
+                                text = prog.currentFile!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        val progressFraction = if (prog.totalBytes > 0UL) {
+                            (prog.bytesTransferred.toFloat() / prog.totalBytes.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        LinearProgressIndicator(
+                            progress = { progressFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${formatBytes(prog.bytesTransferred.toLong())} / ${formatBytes(prog.totalBytes.toLong())}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (prog.etaSeconds != null && prog.etaSeconds!! > 0UL) {
+                                Text(
+                                    text = "ETA: ${prog.etaSeconds}s",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (prog.state == "in_progress") {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            runCatching { app.transferPause(prog.transferId) }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Pause")
+                                }
+                            } else if (prog.state == "paused") {
+                                Button(
+                                    onClick = {
+                                        scope.launch(Dispatchers.IO) {
+                                            runCatching { app.transferResume(prog.transferId) }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Resume")
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch(Dispatchers.IO) {
+                                        runCatching { app.transferCancel(prog.transferId, "Cancelled by user") }
+                                    }
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Cancel")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Send Files Card
+        item {
+            CrossDeckCard {
+                Text(
+                    text = "Send Files & Folders",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = if (connectedDevice != null) "Send directly to ${connectedDevice.name} over encrypted local QUIC link."
+                    else "Connect to your PC to send files directly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Priority:", style = MaterialTheme.typography.labelSmall)
+                    listOf("low", "normal", "high").forEach { p ->
+                        Surface(
+                            color = if (priority == p) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.clickable { priority = p }
+                        ) {
+                            Text(
+                                text = p.replaceFirstChar { it.uppercase() },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (priority == p) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                    enabled = connectedDevice != null,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (connectedDevice != null) "Choose Files to Send" else "Connect PC to Send Files")
+                }
+            }
+        }
+
+        // Storage Directory
+        item {
+            CrossDeckCard {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Download Directory", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(downloadDir, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                    }
+                }
+            }
+        }
+
+        // Transfer History
+        item {
+            Text(
+                text = "Transfer History",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+
+        if (historyItems.isEmpty()) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No transfers recorded yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
+            }
+        } else {
+            items(historyItems, key = { it.transferId }) { item ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = if (item.direction == "outgoing") "↑" else "↓",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (item.direction == "outgoing") MaterialTheme.colorScheme.primary else Color(0xFF10B981)
+                            )
+                            Column {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "${formatBytes(item.totalBytes)} · ${item.state.replaceFirstChar { it.uppercase() }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (item.state == "completed" && !item.savePath.isNullOrEmpty()) {
+                            TextButton(
+                                onClick = {
+                                    val file = java.io.File(item.savePath)
+                                    if (file.exists()) {
+                                        val uri = androidx.core.content.FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            file
+                                        )
+                                        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(uri, "*/*")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        runCatching { context.startActivity(viewIntent) }
+                                    }
+                                }
+                            ) {
+                                Text("Open")
+                            }
+                        }
+                    }
                 }
             }
         }

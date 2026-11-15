@@ -1,5 +1,27 @@
 # Changelog
 
+## v3.0.0-m3 — 2026-11-15
+
+Milestone 3: High-speed, resumable, peer-to-peer file and folder transfer with cryptographic integrity verification.
+- Bidirectional Windows <-> Android file and folder transfers preserving full directory hierarchy, file sizes, and metadata.
+- Resumable transfers: automatic resume offset negotiation via `TransferAccept`, temporary `<file>.part` staging, and atomic rename upon verified completion.
+- Large-file support: 64-bit offsets (`u64`) throughout, chunked streaming (64 KB–2 MB) with bounded memory footprint supporting files >= 20 GB.
+- Cryptographic integrity verification: dual concurrent streaming hashers computing whole-file SHA-256 and BLAKE3, plus per-chunk verification.
+- Transfer priority & scheduling: Quinn stream prioritization (High = 5, Normal = 0, Low = -5), guaranteeing zero starvation of real-time clipboard updates.
+- Transfer controls: interactive pause, resume, and cancellation commands with sliding-window `SpeedTracker` computing accurate bytes/sec and ETA.
+- Security boundaries: strict path traversal rejection (`..`, absolute paths, drive letters), NT Alternate Data Streams rejection (`:`), Windows reserved device names rejection (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`), and automatic conflict renaming.
+- Windows Explorer integration: native right-click context menu "Send with CrossDeck" under `HKCU\Software\Classes\*\shell\CrossDeck` and `Directory\shell\CrossDeck`.
+- Android Share Target integration: `ACTION_SEND` and `ACTION_SEND_MULTIPLE` intent filters with MIME `*/*` in `AndroidManifest.xml`, automatic content URI staging and file transfer invocation.
+- Native UI integration with M-UI design system:
+  * Windows Shell (Svelte 5 / Tauri 2): Dedicated Files tab with active transfer progress card, speed indicator, ETA, pause/resume/cancel controls, file picker and drag-and-drop zone, Explorer context menu toggle, and transfer history list with "Open" and "Show in Folder" actions.
+  * Android Shell (Jetpack Compose / Material 3): Dedicated Files tab (📁), live transfer card, priority selector, document picker, download directory path, and transfer history list with FileProvider integration.
+- Verification & Local CI:
+  * 100% green local workspace tests: 12 session integration tests (including bidirectional file/folder preservation, interrupted transfer resume, large file 64-bit support and concurrent clipboard non-starvation, and 10,000-item soak test), 9 transfer crate tests, and Explorer registry roundtrip tests.
+  * Android debug APK built (`:app:assembleDebug`), lint verified (`:app:lintDebug`), and unit tests passed (`:app:testDebugUnitTest`).
+  * Windows frontend `npm run check`, `npm run build`, and `npm test` passed.
+  * Installed and verified on physical Moto g85 5G over ADB; verified UI screenshots and `ACTION_SEND` intent handling.
+  * Zero hosted GitHub Actions minutes consumed.
+
 ## v3.0.0-m-ui — 2026-11-15
 
 Milestone M-UI: Unified design system and UX foundation for Windows and Android.

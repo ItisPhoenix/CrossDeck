@@ -16,6 +16,8 @@ mod instance;
 pub use instance::SingleInstance;
 pub mod clipboard;
 pub use clipboard::{ClipboardWatcher, write_clipboard};
+pub mod explorer;
+pub use explorer::*;
 
 #[cfg(windows)]
 pub fn load_or_create_key(path: &Path) -> Result<[u8; 32], String> {

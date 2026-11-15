@@ -91,28 +91,42 @@ impl Channel {
         }
     }
     pub async fn accept(&self) -> Result<Request, String> {
+        match self
+            .accept_timeout(std::time::Duration::from_secs(3600))
+            .await?
+        {
+            Some(req) => Ok(req),
+            None => Err("accept timed out".into()),
+        }
+    }
+    pub async fn accept_timeout(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<Option<Request>, String> {
         match self {
             Self::Quic(c) => {
-                let (send, mut recv) = c.accept_bi().await.map_err(|e| e.to_string())?;
+                let (send, mut recv) = match tokio::time::timeout(timeout, c.accept_bi()).await {
+                    Ok(Ok(bi)) => bi,
+                    Ok(Err(e)) => return Err(e.to_string()),
+                    Err(_) => return Ok(None),
+                };
                 let bytes = match tokio::time::timeout(
-                    std::time::Duration::from_secs(15),
+                    std::time::Duration::from_secs(30),
                     recv.read_to_end(16 * 1024 * 1024),
                 )
                 .await
                 {
                     Ok(Ok(b)) => b,
-                    Ok(Err(e)) => {
-                        eprintln!("recv.read_to_end error: {}", e);
-                        return Err(e.to_string());
-                    }
-                    Err(_) => {
-                        eprintln!("recv.read_to_end timed out after 15s");
-                        return Err("frame read timed out".into());
-                    }
+                    Ok(Err(e)) => return Err(e.to_string()),
+                    Err(_) => return Err("frame read timed out".into()),
                 };
-                Ok(Request::Quic { bytes, send })
+                Ok(Some(Request::Quic { bytes, send }))
             }
-            Self::Tcp(c) => Ok(Request::Tcp(c.accept_request().await?)),
+            Self::Tcp(c) => match tokio::time::timeout(timeout, c.accept_request()).await {
+                Ok(Ok(req)) => Ok(Some(Request::Tcp(req))),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Ok(None),
+            },
         }
     }
 }

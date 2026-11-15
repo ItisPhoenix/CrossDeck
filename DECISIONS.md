@@ -267,5 +267,32 @@ Verified registered `CrossDeck3` Run command line (`"D:\crossdeck\crossdeck 3.0\
 - Quinn frame limit `MAX_FRAME` in `session::wire`, `tcp::MAX_PAYLOAD`, and `channel::recv.read_to_end` increased from 6 MiB to 16 MiB.
 - Accommodates 5 MB raw image payloads plus Postcard serialization framing, metadata, BLAKE3 hashes, and TLS overhead without triggering stream truncation or reset errors.
 
+## 2026-11-15: M3 File Transfer
+
+### Dedicated `transfer` crate architecture
+- Created standalone `transfer` crate (`crates/transfer`) containing:
+  * `hasher.rs`: Dual streaming hasher (`DualHasher`, `compute_chunk_hashes`) computing SHA-256 and BLAKE3 concurrently without memory duplication.
+  * `security.rs`: Path traversal prevention, rejection of NT alternate data streams (`:`), Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`), dot/slash sanitization, and unique collision renaming.
+  * `model.rs`: Transfer manifests, chunk headers, transfer progress records, and sliding-window `SpeedTracker` for bytes/second and ETA calculations.
+  * `store.rs`: SQLite persistence for file transfers, individual file states, chunk offsets, and resume markers.
+  * `engine.rs`: `TransferManager` managing outgoing file registration, chunk streaming, incoming `.part` assembly, atomic completion rename, resume calculation, and interactive pause/resume/cancellation.
+
+### Decoupling stream acceptance from payload streaming
+- Previously, `serve` wrapped `connection.accept()` in an outer 500 ms timeout. Because `connection.accept()` both accepted the QUIC stream AND read the entire payload with `read_to_end`, any request larger than a few megabytes taking $> 500$ ms was aborted mid-read when Tokio dropped the future, causing the sender to receive 0 bytes and error with `unsupported control frame`.
+- Introduced `Channel::accept_timeout(timeout)` in `crates/transport/src/channel.rs` to separate the 500 ms stream wait from the 30 s body streaming. Large chunks and image payloads now stream reliably without spurious resets.
+
+### Resumable transfers via `.part` files & SQLite state
+- Transfers write to temporary `.part` files at the target directory.
+- On transfer offers, the receiver inspects existing destination and `.part` files, querying `TransferStore` and reporting exact resume offsets in `TransferAccept`.
+- Chunks are appended at their specified byte offsets. When all chunks arrive and pass whole-file BLAKE3/SHA-256 integrity checks, the `.part` file is atomically renamed to its destination name, avoiding partially-written files in user download directories.
+
+### Quinn stream prioritization & non-starvation
+- Quinn stream priorities set based on transfer priority (High = 5, Normal = 0, Low = -5).
+- Clipboard messages take higher priority over background file chunks, ensuring real-time clipboard updates are never starved during intensive 20 GB file transfers.
+
+### Shell integrations
+- Windows Explorer: Native context menu integration ("Send with CrossDeck") under `HKCU\Software\Classes\*\shell\CrossDeck` and `Directory\shell\CrossDeck`, with programmatic registration, unregistration, and status verification.
+- Android Share Target: `ACTION_SEND` and `ACTION_SEND_MULTIPLE` intent filters configured in `AndroidManifest.xml` with MIME `*/*`, staging incoming content URIs via `FileProvider` and triggering direct peer transfers.
+
 
 

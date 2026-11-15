@@ -127,3 +127,60 @@ Extends the control channel with message tag 5 for authenticated bidirectional c
 - Microsecond consumer notifications are delivered via `clipboard_rx_condvar.notify_one()`.
 - QUIC bidirectional stream frame reads for clipboard payloads timeout after 15 seconds, supporting multi-megabyte image transfers under heavy system load.
 
+## M3 File Transfer protocol
+
+Extends the wire protocol with message tags 6 through 13 for secure peer-to-peer chunked file and folder transfers over mutual TLS 1.3 QUIC streams:
+
+| Enum tag | Message | Ordered fields |
+| --- | --- | --- |
+| 6 | TransferOffer | manifest: TransferManifest |
+| 7 | TransferAccept | transfer_id: String, accepted: bool, resume_offsets: Vec<(u32, u64)>, reason: Option<String> |
+| 8 | TransferChunk | header: ChunkHeader, data: Vec<u8> |
+| 9 | TransferPause | transfer_id: String |
+| 10 | TransferResume | transfer_id: String |
+| 11 | TransferCancel | transfer_id: String, reason: String |
+| 12 | TransferAck | transfer_id: String, file_index: u32, offset: u64 |
+| 13 | TransferCompleted | transfer_id: String |
+
+### TransferManifest & ChunkHeader schemas
+- `TransferManifest`:
+  * `transfer_id`: String (UUID v7 / unique string)
+  * `sender_device_id`: String
+  * `receiver_device_id`: String
+  * `total_bytes`: `u64` (64-bit offsets supporting files >= 20 GB)
+  * `total_files`: `u32`
+  * `priority`: `TransferPriority` (`Low`, `Normal`, `High`)
+  * `files`: `Vec<FileEntry>`
+    - `file_index`: `u32`
+    - `relative_path`: String (normalized forward-slash path, directory structures preserved)
+    - `size`: `u64`
+    - `sha256`: `[u8; 32]` (whole file SHA-256)
+    - `blake3`: `[u8; 32]` (whole file BLAKE3)
+- `ChunkHeader`:
+  * `transfer_id`: String
+  * `file_index`: `u32`
+  * `offset`: `u64`
+  * `data_len`: `u32`
+  * `is_last_chunk`: bool
+  * `chunk_sha256`: `[u8; 32]`
+  * `chunk_blake3`: `[u8; 32]`
+
+### Stream prioritization & large file streaming
+- Quinn stream prioritization:
+  * High priority: 5
+  * Normal priority: 0
+  * Low priority: -5
+  * Clipboard traffic runs with higher priority, guaranteeing that large file transfers never starve real-time clipboard updates.
+- Chunk streaming is bounded to 64 KB–2 MB chunks with buffered I/O, ensuring stable constant memory utilization even for files larger than 20 GB.
+
+### Resumability & integrity verification
+- Prior to transfer commencement, the receiver inspects existing destination and `.part` temporary files, returning `resume_offsets` in `TransferAccept`.
+- Streaming resumes strictly from the negotiated chunk byte offset.
+- Dual concurrent streaming hashers compute both SHA-256 and BLAKE3 on ingestion without duplicated memory allocation.
+- Incomplete chunks are assembled inside `<destination>.part` files and only promoted to the final destination via atomic rename after full cryptographic verification.
+
+### Path validation & security boundaries
+- Path traversal protection rejects relative path components with `..`, drive letters, or absolute paths.
+- NT Alternate Data Streams (ADS) containing `:` and Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`) are rejected unconditionally.
+- Name collision handling resolves conflicts using deterministic increment counters `filename (1).ext` or UUID fallback.
+

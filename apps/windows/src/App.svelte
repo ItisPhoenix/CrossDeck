@@ -43,6 +43,38 @@
     discovery: { mdns: boolean; ble: boolean };
     version: number;
     autostart?: boolean;
+    explorer_integration?: boolean;
+    download_dir?: string;
+  };
+
+  type TransferProgress = {
+    transfer_id: string;
+    direction: string;
+    state: string;
+    title: string;
+    bytes_transferred: number;
+    total_bytes: number;
+    files_completed: number;
+    total_files: number;
+    current_file: string | null;
+    speed_bps: number;
+    eta_seconds: number | null;
+    error: string | null;
+    save_path: string | null;
+  };
+
+  type TransferHistoryRecord = {
+    transfer_id: string;
+    sender_device_id: string;
+    receiver_device_id: string;
+    direction: string;
+    state: string;
+    title: string;
+    total_bytes: number;
+    total_files: number;
+    created_at: number;
+    save_path: string | null;
+    error: string | null;
   };
 
   let snapshot = $state<Snapshot | null>(null);
@@ -56,9 +88,17 @@
   let selectedAccent = $state(brand.accent || '#4568DC');
   let systemDark = $state(window.matchMedia('(prefers-color-scheme: dark)').matches);
   let solid = $state(false);
-  let page = $state<'Link' | 'Clipboard' | 'Devices' | 'Deck' | 'Settings'>('Link');
+  let page = $state<'Link' | 'Clipboard' | 'Files' | 'Devices' | 'Deck' | 'Settings'>('Link');
   let address = $state('');
   let autostart = $state(false);
+
+  // File Transfer State (M3)
+  let activeTransfer = $state<TransferProgress | null>(null);
+  let activeTransferId = $state<string | null>(null);
+  let transferHistory = $state<TransferHistoryRecord[]>([]);
+  let transferPriority = $state<'normal' | 'high' | 'low'>('normal');
+  let downloadDir = $state<string>('');
+  let explorerIntegration = $state<boolean>(true);
 
   // Modals & Dialogs
   let revoking = $state<Device | null>(null);
@@ -71,6 +111,7 @@
   const navigation = [
     { name: 'Link' as const, label: 'Link', icon: Link },
     { name: 'Clipboard' as const, label: 'Clipboard', icon: Copy },
+    { name: 'Files' as const, label: 'Files', icon: FolderSync },
     { name: 'Devices' as const, label: 'Devices', icon: Laptop },
     { name: 'Deck' as const, label: 'Deck', icon: Grid2X2 },
     { name: 'Settings' as const, label: 'Settings', icon: SlidersHorizontal },
@@ -210,10 +251,140 @@
     }
   }
 
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    const kb = bytes / 1024;
+    if (kb < 1024) return `${kb.toFixed(1)} KB`;
+    const mb = kb / 1024;
+    if (mb < 1024) return `${mb.toFixed(1)} MB`;
+    const gb = mb / 1024;
+    return `${gb.toFixed(2)} GB`;
+  }
+
+  function formatSpeed(bps: number): string {
+    const mbps = (bps * 8) / (1000 * 1000);
+    const mBps = bps / (1024 * 1024);
+    if (mBps >= 1.0) {
+      return `${mBps.toFixed(1)} MB/s (${mbps.toFixed(1)} Mbps)`;
+    } else {
+      const kBps = bps / 1024;
+      return `${kBps.toFixed(1)} KB/s`;
+    }
+  }
+
+  async function refreshTransfers() {
+    try {
+      const historyJson = await invoke<string>('transfer_list', { limit: 50 });
+      transferHistory = JSON.parse(historyJson) as TransferHistoryRecord[];
+
+      if (activeTransferId) {
+        const prog = await invoke<TransferProgress | null>('transfer_get_progress', { transferId: activeTransferId });
+        activeTransfer = prog;
+      } else {
+        const active = transferHistory.find(t => t.state === 'in_progress' || t.state === 'paused' || t.state === 'pending');
+        if (active) {
+          activeTransferId = active.transfer_id;
+          activeTransfer = await invoke<TransferProgress | null>('transfer_get_progress', { transferId: active.transfer_id });
+        } else {
+          activeTransfer = null;
+        }
+      }
+
+      if (snapshot?.download_dir) {
+        downloadDir = snapshot.download_dir;
+      }
+      if (snapshot?.explorer_integration !== undefined) {
+        explorerIntegration = snapshot.explorer_integration;
+      }
+    } catch (e) {
+      console.error('Failed to refresh transfers:', e);
+    }
+  }
+
+  async function sendFilesFromInput(e: Event) {
+    const input = e.target as HTMLInputElement;
+    if (!input.files || input.files.length === 0 || !connectedDevice) return;
+    const paths: string[] = [];
+    for (let i = 0; i < input.files.length; i++) {
+      const f = input.files[i] as any;
+      if (f.path) paths.push(f.path);
+    }
+    if (paths.length === 0) return;
+    try {
+      const tid = await invoke<string>('transfer_send_files', {
+        peerId: connectedDevice.id,
+        paths,
+        priority: transferPriority,
+      });
+      activeTransferId = tid;
+      await refreshTransfers();
+    } catch (err) {
+      actionError = `Failed to send files: ${String(err)}`;
+    }
+  }
+
+  async function pauseTransfer(id: string) {
+    try {
+      await invoke('transfer_pause', { transferId: id });
+      await refreshTransfers();
+    } catch (err) {
+      actionError = `Failed to pause: ${String(err)}`;
+    }
+  }
+
+  async function resumeTransfer(id: string) {
+    try {
+      await invoke('transfer_resume', { transferId: id });
+      await refreshTransfers();
+    } catch (err) {
+      actionError = `Failed to resume: ${String(err)}`;
+    }
+  }
+
+  async function cancelTransfer(id: string) {
+    try {
+      await invoke('transfer_cancel', { transferId: id, reason: 'Cancelled by user' });
+      activeTransferId = null;
+      activeTransfer = null;
+      await refreshTransfers();
+    } catch (err) {
+      actionError = `Failed to cancel: ${String(err)}`;
+    }
+  }
+
+  async function openFile(path: string) {
+    try {
+      await invoke('open_file', { path });
+    } catch (err) {
+      actionError = `Failed to open: ${String(err)}`;
+    }
+  }
+
+  async function showInFolder(path: string) {
+    try {
+      await invoke('show_in_folder', { path });
+    } catch (err) {
+      actionError = `Failed to show in folder: ${String(err)}`;
+    }
+  }
+
+  async function toggleExplorerIntegration(enabled: boolean) {
+    try {
+      await invoke('set_explorer_integration', { enabled });
+      explorerIntegration = enabled;
+      await refresh();
+    } catch (err) {
+      actionError = `Explorer integration error: ${String(err)}`;
+    }
+  }
+
   $effect(() => {
     if (page === 'Clipboard' || page === 'Link') {
       const _ = [clipQuery, clipFilter, clipPinnedOnly];
       void refreshClipboard();
+    }
+    if (page === 'Files' || page === 'Link') {
+      void refreshTransfers();
     }
   });
 
@@ -224,9 +395,11 @@
 
     void refresh();
     void refreshClipboard();
+    void refreshTransfers();
     const timer = window.setInterval(() => {
       void refresh();
       if (page === 'Clipboard' || page === 'Link') void refreshClipboard();
+      if (page === 'Files' || page === 'Link') void refreshTransfers();
     }, 750);
 
     return () => {
@@ -410,17 +583,18 @@
             onclick={() => page = 'Devices'}
           />
 
-          <!-- Files Tile (M3 Specification) -->
+          <!-- Files Tile (M3 Active) -->
           <LiveTile
             title="File Transfer"
-            kicker="M3 · SPECIFICATION"
-            status="Chunked streaming & resume"
+            kicker="M3 · ACTIVE"
+            status={activeTransfer ? `${activeTransfer.title} (${Math.round((activeTransfer.bytes_transferred / (activeTransfer.total_bytes || 1)) * 100)}%)` : (transferHistory.length > 0 ? `${transferHistory.length} transfers logged` : 'Direct P2P transfer ready')}
             description="Drag & drop file staging, folder transfer, and Windows Shell extension."
             icon={FolderSync}
-            badge="M3"
-            actionLabel="Preview"
+            badge="Live"
+            actionLabel="Open Transfers"
+            active={!!connectedDevice}
             disabled={false}
-            onclick={() => page = 'Settings'}
+            onclick={() => page = 'Files'}
           />
 
           <!-- Phone Browser Tile (M4 Specification) -->
@@ -638,6 +812,210 @@
                   </button>
                 </div>
               </article>
+            {/each}
+          </div>
+        {/if}
+      </section>
+
+    <!-- SCREEN: FILES & TRANSFERS (M3) -->
+    {:else if page === 'Files'}
+      <section class="page-head">
+        <p class="kicker">MILESTONE 3</p>
+        <h1>File Transfer & Staging</h1>
+        <p>High-speed peer-to-peer file and folder transfer with auto-resume and cryptographic verification.</p>
+      </section>
+
+      <!-- Active Transfer Progress Panel -->
+      {#if activeTransfer && (activeTransfer.state === 'in_progress' || activeTransfer.state === 'paused' || activeTransfer.state === 'pending')}
+        <div class="active-transfer-panel">
+          <div class="transfer-top-row">
+            <div class="transfer-badge-col">
+              <span class="status-badge {activeTransfer.direction}">{activeTransfer.direction.toUpperCase()}</span>
+              <h3>{activeTransfer.title}</h3>
+              {#if activeTransfer.current_file}
+                <small class="muted-file">{activeTransfer.current_file}</small>
+              {/if}
+            </div>
+            <div class="transfer-speed-col">
+              <span class="speed-indicator">
+                {activeTransfer.state === 'paused' ? 'Paused' : formatSpeed(activeTransfer.speed_bps)}
+              </span>
+              {#if activeTransfer.eta_seconds != null && activeTransfer.eta_seconds > 0}
+                <small class="eta-indicator">ETA: {activeTransfer.eta_seconds}s</small>
+              {/if}
+            </div>
+          </div>
+
+          <!-- Progress Bar -->
+          <div class="transfer-progress-track">
+            <div
+              class="transfer-progress-fill"
+              style="width: {activeTransfer.total_bytes > 0 ? ((activeTransfer.bytes_transferred / activeTransfer.total_bytes) * 100).toFixed(1) : 0}%"
+            ></div>
+          </div>
+
+          <div class="transfer-metrics-row">
+            <span>{formatBytes(activeTransfer.bytes_transferred)} of {formatBytes(activeTransfer.total_bytes)} ({activeTransfer.total_bytes > 0 ? Math.round((activeTransfer.bytes_transferred / activeTransfer.total_bytes) * 100) : 0}%)</span>
+            <span>{activeTransfer.files_completed} of {activeTransfer.total_files} files</span>
+          </div>
+
+          <div class="transfer-actions-row">
+            {#if activeTransfer.state === 'in_progress'}
+              <button type="button" class="ctrl-btn" onclick={() => activeTransfer && pauseTransfer(activeTransfer.transfer_id)}>
+                Pause
+              </button>
+            {:else if activeTransfer.state === 'paused'}
+              <button type="button" class="ctrl-btn accent" onclick={() => activeTransfer && resumeTransfer(activeTransfer.transfer_id)}>
+                Resume
+              </button>
+            {/if}
+            <button type="button" class="ctrl-btn danger" onclick={() => activeTransfer && cancelTransfer(activeTransfer.transfer_id)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      <!-- Send Files Section -->
+      <section class="device-section">
+        <div class="section-heading">
+          <div>
+            <h2>Send Files & Folders</h2>
+            <p>
+              {#if connectedDevice}
+                Transfer files directly to <strong>{connectedDevice.name}</strong> over mutual TLS 1.3 encrypted QUIC streams.
+              {:else}
+                Connect to a paired Android phone to initiate transfers.
+              {/if}
+            </p>
+          </div>
+          <div class="priority-selector">
+            <span class="priority-label">Priority:</span>
+            <button
+              type="button"
+              class="priority-chip"
+              class:active={transferPriority === 'low'}
+              onclick={() => transferPriority = 'low'}
+            >Low</button>
+            <button
+              type="button"
+              class="priority-chip"
+              class:active={transferPriority === 'normal'}
+              onclick={() => transferPriority = 'normal'}
+            >Normal</button>
+            <button
+              type="button"
+              class="priority-chip"
+              class:active={transferPriority === 'high'}
+              onclick={() => transferPriority = 'high'}
+            >High</button>
+          </div>
+        </div>
+
+        <div class="drop-zone" class:disabled={!connectedDevice}>
+          <label class="file-drop-label">
+            <input
+              type="file"
+              multiple
+              disabled={!connectedDevice}
+              onchange={sendFilesFromInput}
+              style="display: none;"
+            />
+            <span class="drop-icon" aria-hidden="true"><FolderSync size={32} /></span>
+            <strong>{connectedDevice ? 'Click to select files to send' : 'Device not connected'}</strong>
+            <p>Select one or multiple files to stream at line speed with Blake3 and SHA-256 verification.</p>
+          </label>
+        </div>
+      </section>
+
+      <!-- Settings / Explorer Integration -->
+      <section class="device-section">
+        <div class="section-heading">
+          <div>
+            <h2>Storage & Explorer Integration</h2>
+            <p>Local downloads folder and Windows Explorer right-click shell extension.</p>
+          </div>
+        </div>
+
+        <div class="settings-panel">
+          <div class="setting-item">
+            <div class="setting-info">
+              <strong>Downloads Location</strong>
+              <span>{downloadDir || 'Default user downloads folder'}</span>
+            </div>
+            {#if downloadDir}
+              <button
+                type="button"
+                class="mini-btn secondary"
+                onclick={() => showInFolder(downloadDir)}
+              >
+                Open Folder
+              </button>
+            {/if}
+          </div>
+
+          <div class="setting-item">
+            <div class="setting-info">
+              <strong>Windows Explorer Context Menu</strong>
+              <span>Adds "Send with CrossDeck" right-click option to files and folders in Explorer.</span>
+            </div>
+            <button
+              type="button"
+              class="toggle-btn"
+              class:active={explorerIntegration}
+              onclick={() => toggleExplorerIntegration(!explorerIntegration)}
+            >
+              {explorerIntegration ? 'Enabled' : 'Disabled'}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Transfer History List -->
+      <section class="device-section">
+        <div class="section-heading">
+          <div>
+            <h2>Transfer History</h2>
+            <p>Persistent encrypted SQLite transfer registry with completion verification.</p>
+          </div>
+        </div>
+
+        {#if transferHistory.length === 0}
+          <EmptyState
+            icon={FolderSync}
+            title="No transfers yet"
+            description="Transfers will appear here with progress, verification hashes, and timestamps."
+          />
+        {:else}
+          <div class="history-list">
+            {#each transferHistory as item (item.transfer_id)}
+              <div class="history-item">
+                <div class="item-icon-col">
+                  <span class="direction-badge {item.direction}">
+                    {item.direction === 'outgoing' ? '↑' : '↓'}
+                  </span>
+                </div>
+                <div class="item-info-col">
+                  <strong>{item.title}</strong>
+                  <div class="item-meta">
+                    <span>{formatBytes(item.total_bytes)}</span>
+                    <span>·</span>
+                    <span class="status-text {item.state}">{item.state}</span>
+                    <span>·</span>
+                    <span>{new Date(item.created_at * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+                  </div>
+                </div>
+                <div class="item-actions-col">
+                  {#if item.state === 'completed' && item.save_path}
+                    <button type="button" class="mini-btn" onclick={() => openFile(item.save_path!)}>
+                      Open
+                    </button>
+                    <button type="button" class="mini-btn secondary" onclick={() => showInFolder(item.save_path!)}>
+                      Show
+                    </button>
+                  {/if}
+                </div>
+              </div>
             {/each}
           </div>
         {/if}

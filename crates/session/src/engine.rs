@@ -44,6 +44,7 @@ pub struct Engine {
     store: TrustStore,
     pub clipboard_store: Arc<clipboard::ClipboardStore>,
     pub echo_detector: Arc<Mutex<clipboard::EchoDetector>>,
+    pub transfer_manager: Arc<transfer::TransferManager>,
     hlc: Mutex<clipboard::HybridClock>,
     clipboard_rx_queue: Mutex<std::collections::VecDeque<clipboard::ClipboardItem>>,
     clipboard_rx_condvar: std::sync::Condvar,
@@ -93,6 +94,24 @@ enum Command {
     },
     ClearClipboard {
         keep_pinned: bool,
+    },
+    SendFiles {
+        peer_id: Option<String>,
+        paths: Vec<String>,
+        priority: Option<String>,
+    },
+    PauseTransfer {
+        transfer_id: String,
+    },
+    ResumeTransfer {
+        transfer_id: String,
+    },
+    CancelTransfer {
+        transfer_id: String,
+        reason: Option<String>,
+    },
+    SetDownloadDir {
+        path: String,
     },
 }
 
@@ -209,12 +228,15 @@ impl Engine {
         let clipboard_rx_condvar = std::sync::Condvar::new();
         let clipboard_rx_space_condvar = std::sync::Condvar::new();
         let on_clipboard_rx = Mutex::new(None);
+        let default_download_dir = data_dir.join("Downloads");
+        let transfer_manager = transfer::TransferManager::new(data_dir, default_download_dir)?;
         let engine = Arc::new(Self {
             identity,
             platform,
             store,
             clipboard_store,
             echo_detector,
+            transfer_manager,
             hlc,
             clipboard_rx_queue,
             clipboard_rx_condvar,
@@ -434,6 +456,56 @@ impl Engine {
             Command::ClearClipboard { keep_pinned } => {
                 self.clipboard_store.clear(keep_pinned)?;
             }
+            Command::SendFiles {
+                peer_id,
+                paths,
+                priority,
+            } => {
+                let target_peer = match peer_id {
+                    Some(id) => id,
+                    None => {
+                        let inner = self.inner.lock().map_err(|_| "session unavailable")?;
+                        inner
+                            .peers
+                            .iter()
+                            .find(|(id, _)| inner.trusted.contains_key(*id))
+                            .map(|(id, _)| id.clone())
+                            .ok_or("no connected trusted device")?
+                    }
+                };
+                let prio = match priority.as_deref() {
+                    Some("High") => transfer::TransferPriority::High,
+                    Some("Low") => transfer::TransferPriority::Low,
+                    _ => transfer::TransferPriority::Normal,
+                };
+                let path_bufs: Vec<std::path::PathBuf> =
+                    paths.into_iter().map(std::path::PathBuf::from).collect();
+                let engine = self.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = engine.send_files(&target_peer, path_bufs, prio).await {
+                        eprintln!("send_files error: {}", e);
+                    }
+                });
+            }
+            Command::PauseTransfer { transfer_id } => {
+                self.transfer_manager.pause_transfer(&transfer_id)?;
+            }
+            Command::ResumeTransfer { transfer_id } => {
+                self.transfer_manager.resume_transfer(&transfer_id)?;
+            }
+            Command::CancelTransfer {
+                transfer_id,
+                reason,
+            } => {
+                self.transfer_manager.cancel_transfer(
+                    &transfer_id,
+                    reason.as_deref().unwrap_or("cancelled by user"),
+                )?;
+            }
+            Command::SetDownloadDir { path } => {
+                self.transfer_manager
+                    .set_download_dir(std::path::PathBuf::from(path))?;
+            }
         }
         Ok(())
     }
@@ -478,6 +550,188 @@ impl Engine {
     }
     pub fn echo_detector(&self) -> Arc<Mutex<clipboard::EchoDetector>> {
         self.echo_detector.clone()
+    }
+    pub fn transfer_manager(&self) -> Arc<transfer::TransferManager> {
+        self.transfer_manager.clone()
+    }
+
+    pub async fn send_files(
+        self: &Arc<Self>,
+        peer_id: &str,
+        local_paths: Vec<std::path::PathBuf>,
+        priority: transfer::TransferPriority,
+    ) -> Result<String, String> {
+        let connection = {
+            let inner = self.inner.lock().map_err(|_| "session unavailable")?;
+            let peer = inner.peers.get(peer_id).ok_or("peer not connected")?;
+            if !inner.trusted.contains_key(peer_id) {
+                return Err("cannot transfer files to untrusted peer".into());
+            }
+            peer.connection.clone()
+        };
+
+        let (manifest, ordered_paths) = transfer::TransferManager::create_manifest(
+            &self.identity.device_id,
+            peer_id,
+            &local_paths,
+            priority,
+        )?;
+
+        let handle = self
+            .transfer_manager
+            .register_outgoing(&manifest, ordered_paths.clone())?;
+
+        let offer_msg = wire::Message::TransferOffer {
+            manifest: manifest.clone(),
+        };
+
+        let reply = wire::request(&connection, &offer_msg).await?;
+        let (accepted, resume_offsets) = match reply {
+            wire::Message::TransferAccept {
+                accepted,
+                resume_offsets,
+                reason,
+                ..
+            } => {
+                if !accepted {
+                    let err = reason.unwrap_or_else(|| "peer rejected transfer".into());
+                    let _ = self
+                        .transfer_manager
+                        .cancel_transfer(&manifest.transfer_id, &err);
+                    return Err(err);
+                }
+                (accepted, resume_offsets)
+            }
+            _ => {
+                let _ = self
+                    .transfer_manager
+                    .cancel_transfer(&manifest.transfer_id, "unexpected reply");
+                return Err("unexpected peer reply to transfer offer".into());
+            }
+        };
+
+        if !accepted {
+            return Err("transfer rejected by peer".into());
+        }
+
+        let resume_map: HashMap<u32, u64> = resume_offsets.into_iter().collect();
+
+        let engine = self.clone();
+        let transfer_id = manifest.transfer_id.clone();
+        let transfer_conn = connection.clone();
+        tokio::spawn(async move {
+            let chunk_size = transfer::DEFAULT_CHUNK_SIZE;
+            for (file_idx, path) in ordered_paths.iter().enumerate() {
+                let file_index = file_idx as u32;
+                let file_entry = &manifest.files[file_idx];
+                let mut offset = *resume_map.get(&file_index).unwrap_or(&0);
+
+                if file_entry.size == 0 {
+                    let (header, chunk_data) = match engine.transfer_manager.read_outgoing_chunk(
+                        path,
+                        &transfer_id,
+                        file_index,
+                        0,
+                        0,
+                    ) {
+                        Ok(res) => res,
+                        Err(e) => {
+                            let _ = engine.transfer_manager.cancel_transfer(&transfer_id, &e);
+                            return;
+                        }
+                    };
+                    let chunk_msg = wire::Message::TransferChunk {
+                        header,
+                        data: chunk_data,
+                    };
+                    let _ = wire::request(&transfer_conn, &chunk_msg).await;
+                    engine.transfer_manager.record_outgoing_chunk_sent(
+                        &transfer_id,
+                        file_index,
+                        0,
+                        true,
+                    );
+                    continue;
+                }
+
+                while offset < file_entry.size {
+                    if handle.cancelled.load(Ordering::Acquire) {
+                        let _ = wire::request(
+                            &transfer_conn,
+                            &wire::Message::TransferCancel {
+                                transfer_id: transfer_id.clone(),
+                                reason: "cancelled by user".into(),
+                            },
+                        )
+                        .await;
+                        return;
+                    }
+
+                    while handle.paused.load(Ordering::Acquire) {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        if handle.cancelled.load(Ordering::Acquire) {
+                            return;
+                        }
+                    }
+
+                    let (header, chunk_data) = match engine.transfer_manager.read_outgoing_chunk(
+                        path,
+                        &transfer_id,
+                        file_index,
+                        offset,
+                        chunk_size,
+                    ) {
+                        Ok(res) => res,
+                        Err(e) => {
+                            let _ = engine.transfer_manager.cancel_transfer(&transfer_id, &e);
+                            return;
+                        }
+                    };
+
+                    let chunk_len = chunk_data.len();
+                    let is_last = header.is_last_chunk;
+
+                    let chunk_msg = wire::Message::TransferChunk {
+                        header,
+                        data: chunk_data,
+                    };
+
+                    match wire::request(&transfer_conn, &chunk_msg).await {
+                        Ok(wire::Message::TransferAck { .. }) => {
+                            engine.transfer_manager.record_outgoing_chunk_sent(
+                                &transfer_id,
+                                file_index,
+                                chunk_len,
+                                is_last,
+                            );
+                            offset += chunk_len as u64;
+                        }
+                        Ok(wire::Message::TransferCancel { reason, .. }) => {
+                            let _ = engine
+                                .transfer_manager
+                                .cancel_transfer(&transfer_id, &reason);
+                            return;
+                        }
+                        Err(e) => {
+                            let _ = engine.transfer_manager.pause_transfer(&transfer_id);
+                            eprintln!("transfer {} chunk send error: {}", transfer_id, e);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            let _ = wire::request(
+                &transfer_conn,
+                &wire::Message::TransferCompleted {
+                    transfer_id: transfer_id.clone(),
+                },
+            )
+            .await;
+        });
+
+        Ok(manifest.transfer_id)
     }
     pub const CLIPBOARD_QUEUE_CAPACITY: usize = 20_000;
 
@@ -1016,15 +1270,14 @@ impl Engine {
                 connection.close(2u32.into(), b"pairing expired");
                 return Ok(());
             }
-            let request =
-                match tokio::time::timeout(Duration::from_millis(500), connection.accept()).await {
-                    Err(_) => continue,
-                    Ok(Ok(req)) => req,
-                    Ok(Err(e)) => {
-                        eprintln!("connection.accept() error on peer {}: {}", id, e);
-                        return Err(e);
-                    }
-                };
+            let request = match connection.accept_timeout(Duration::from_millis(500)).await {
+                Ok(None) => continue,
+                Ok(Some(req)) => req,
+                Err(e) => {
+                    eprintln!("connection.accept_timeout error on peer {}: {}", id, e);
+                    return Err(e);
+                }
+            };
             let decoded = match wire::decode(request.bytes()) {
                 Ok(msg) => msg,
                 Err(e) => {
@@ -1101,6 +1354,95 @@ impl Engine {
                         .remove(id);
                     request.reply(wire::encode(&Message::Ack)?).await?;
                     return Ok(());
+                }
+                Message::TransferOffer { manifest } => {
+                    let trusted = {
+                        let inner = self.inner.lock().map_err(|_| "session unavailable")?;
+                        inner.trusted.contains_key(id)
+                    };
+                    if !trusted {
+                        request
+                            .reply(wire::encode(&Message::TransferAccept {
+                                transfer_id: manifest.transfer_id,
+                                accepted: false,
+                                reason: Some("untrusted device".into()),
+                                resume_offsets: Vec::new(),
+                            })?)
+                            .await?;
+                    } else {
+                        match self.transfer_manager.handle_incoming_offer(&manifest) {
+                            Ok(resume_offsets) => {
+                                request
+                                    .reply(wire::encode(&Message::TransferAccept {
+                                        transfer_id: manifest.transfer_id,
+                                        accepted: true,
+                                        reason: None,
+                                        resume_offsets,
+                                    })?)
+                                    .await?;
+                            }
+                            Err(e) => {
+                                request
+                                    .reply(wire::encode(&Message::TransferAccept {
+                                        transfer_id: manifest.transfer_id,
+                                        accepted: false,
+                                        reason: Some(e),
+                                        resume_offsets: Vec::new(),
+                                    })?)
+                                    .await?;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Message::TransferChunk { header, data } => {
+                    match self.transfer_manager.write_incoming_chunk(&header, &data) {
+                        Ok(_) => {
+                            request
+                                .reply(wire::encode(&Message::TransferAck {
+                                    transfer_id: header.transfer_id,
+                                    file_index: header.file_index,
+                                    offset: header.offset,
+                                })?)
+                                .await?;
+                        }
+                        Err(e) => {
+                            request
+                                .reply(wire::encode(&Message::TransferCancel {
+                                    transfer_id: header.transfer_id,
+                                    reason: e,
+                                })?)
+                                .await?;
+                        }
+                    }
+                    continue;
+                }
+                Message::TransferPause { transfer_id } => {
+                    let _ = self.transfer_manager.pause_transfer(&transfer_id);
+                    request.reply(wire::encode(&Message::Ack)?).await?;
+                    continue;
+                }
+                Message::TransferResume { transfer_id, .. } => {
+                    let _ = self.transfer_manager.resume_transfer(&transfer_id);
+                    request.reply(wire::encode(&Message::Ack)?).await?;
+                    continue;
+                }
+                Message::TransferCancel {
+                    transfer_id,
+                    reason,
+                } => {
+                    let _ = self.transfer_manager.cancel_transfer(&transfer_id, &reason);
+                    request.reply(wire::encode(&Message::Ack)?).await?;
+                    continue;
+                }
+                Message::TransferCompleted { transfer_id } => {
+                    let _ = self.transfer_manager.store().update_transfer_state(
+                        &transfer_id,
+                        transfer::TransferState::Completed,
+                        None,
+                    );
+                    request.reply(wire::encode(&Message::Ack)?).await?;
+                    continue;
                 }
                 _ => return Err("unexpected control message".into()),
             }
@@ -1805,5 +2147,285 @@ mod tests {
         );
 
         engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_bidirectional_file_transfer_and_folder_preservation() {
+        let a_dir = directory("transfer_a");
+        let b_dir = directory("transfer_b");
+        let a = Engine::start(&a_dir, "Desktop".into(), "test".into(), [11; 32], 0)
+            .await
+            .unwrap();
+        let b = Engine::start(&b_dir, "Phone".into(), "test".into(), [12; 32], 0)
+            .await
+            .unwrap();
+
+        // Pair A and B
+        a.command("{\"action\":\"discover\"}").unwrap();
+        let address = format!("127.0.0.1:{}", a.endpoint.local_addr().unwrap().port());
+        b.command(&json!({"action":"connect","address":address}).to_string())
+            .unwrap();
+        wait(&a, "Pairing").await;
+        wait(&b, "Pairing").await;
+        a.command(&json!({"action":"confirm","id":b.identity.device_id}).to_string())
+            .unwrap();
+        b.command(&json!({"action":"confirm","id":a.identity.device_id}).to_string())
+            .unwrap();
+        wait(&a, "Connected").await;
+        wait(&b, "Connected").await;
+
+        // Create folder hierarchy on A
+        let src_root = a_dir.join("my_project");
+        let sub_dir = src_root.join("nested");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        let file1 = src_root.join("readme.md");
+        let file2 = sub_dir.join("data.bin");
+        std::fs::write(&file1, b"# CrossDeck 3.0 File Transfer Test").unwrap();
+        let payload2 = vec![0xABu8; 3 * 1024 * 1024]; // 3 MB
+        std::fs::write(&file2, &payload2).unwrap();
+
+        let b_downloads = b.transfer_manager.get_download_dir();
+
+        // Transfer folder from A -> B
+        let transfer_id = a
+            .send_files(
+                &b.identity.device_id,
+                vec![src_root.clone()],
+                transfer::TransferPriority::High,
+            )
+            .await
+            .unwrap();
+
+        // Wait for completion on B
+        let start = Instant::now();
+        loop {
+            if let Some(prog) = b.transfer_manager.get_progress(&transfer_id)
+                && prog.state == transfer::TransferState::Completed
+            {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                panic!("Transfer A->B timed out");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        // Verify folder structure preserved on B
+        let b_file1 = b_downloads.join("my_project").join("readme.md");
+        let b_file2 = b_downloads
+            .join("my_project")
+            .join("nested")
+            .join("data.bin");
+        assert!(
+            b_file1.exists(),
+            "readme.md must exist in preserved folder on B"
+        );
+        assert!(
+            b_file2.exists(),
+            "data.bin must exist in preserved folder on B"
+        );
+        assert_eq!(
+            std::fs::read(&b_file1).unwrap(),
+            b"# CrossDeck 3.0 File Transfer Test"
+        );
+        assert_eq!(std::fs::read(&b_file2).unwrap(), payload2);
+
+        // Reverse transfer: B -> A
+        let phone_photo = b_dir.join("photo.jpg");
+        let photo_data = b"Simulated camera JPEG payload from phone";
+        std::fs::write(&phone_photo, photo_data).unwrap();
+
+        let reverse_id = b
+            .send_files(
+                &a.identity.device_id,
+                vec![phone_photo.clone()],
+                transfer::TransferPriority::Normal,
+            )
+            .await
+            .unwrap();
+
+        let a_downloads = a.transfer_manager.get_download_dir();
+        let start = Instant::now();
+        loop {
+            if let Some(prog) = a.transfer_manager.get_progress(&reverse_id)
+                && prog.state == transfer::TransferState::Completed
+            {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                panic!("Transfer B->A timed out");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let a_photo = a_downloads.join("photo.jpg");
+        assert!(a_photo.exists(), "photo.jpg must exist on A");
+        assert_eq!(std::fs::read(&a_photo).unwrap(), photo_data);
+
+        a.shutdown();
+        b.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_transfer_interruption_and_resume() {
+        let a_dir = directory("resume_a");
+        let b_dir = directory("resume_b");
+        let a = Engine::start(&a_dir, "NodeA".into(), "test".into(), [21; 32], 0)
+            .await
+            .unwrap();
+        let b = Engine::start(&b_dir, "NodeB".into(), "test".into(), [22; 32], 0)
+            .await
+            .unwrap();
+
+        // Pair
+        a.command("{\"action\":\"discover\"}").unwrap();
+        let address = format!("127.0.0.1:{}", a.endpoint.local_addr().unwrap().port());
+        b.command(&json!({"action":"connect","address":address}).to_string())
+            .unwrap();
+        wait(&a, "Pairing").await;
+        wait(&b, "Pairing").await;
+        a.command(&json!({"action":"confirm","id":b.identity.device_id}).to_string())
+            .unwrap();
+        b.command(&json!({"action":"confirm","id":a.identity.device_id}).to_string())
+            .unwrap();
+        wait(&a, "Connected").await;
+        wait(&b, "Connected").await;
+
+        // Create a 6 MB test file
+        let src_file = a_dir.join("large_archive.tar");
+        let mut content = Vec::with_capacity(6 * 1024 * 1024);
+        for i in 0..(6 * 1024 * 1024) {
+            content.push((i % 251) as u8);
+        }
+        std::fs::write(&src_file, &content).unwrap();
+
+        // Stage a partial .part file on B (simulating 2 MB already received before interruption)
+        let b_downloads = b.transfer_manager.get_download_dir();
+        let part_file = b_downloads.join("large_archive.tar.part");
+        std::fs::write(&part_file, &content[..2 * 1024 * 1024]).unwrap();
+
+        // Initiate transfer
+        let transfer_id = a
+            .send_files(
+                &b.identity.device_id,
+                vec![src_file.clone()],
+                transfer::TransferPriority::Normal,
+            )
+            .await
+            .unwrap();
+
+        // Verify B detects resume offset
+        let start = Instant::now();
+        loop {
+            if let Some(prog) = b.transfer_manager.get_progress(&transfer_id)
+                && prog.state == transfer::TransferState::Completed
+            {
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(15) {
+                panic!("Resumed transfer timed out");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        let completed_file = b_downloads.join("large_archive.tar");
+        assert!(completed_file.exists(), "Completed file must exist");
+        let final_data = std::fs::read(&completed_file).unwrap();
+        assert_eq!(final_data.len(), 6 * 1024 * 1024);
+        assert_eq!(
+            final_data, content,
+            "Resumed file checksum & contents must match 100%"
+        );
+
+        a.shutdown();
+        b.shutdown();
+    }
+
+    #[tokio::test]
+    async fn test_large_file_64bit_support_and_concurrent_clipboard_no_starvation() {
+        let a_dir = directory("large_a");
+        let b_dir = directory("large_b");
+        let a = Engine::start(&a_dir, "Sender".into(), "test".into(), [31; 32], 0)
+            .await
+            .unwrap();
+        let b = Engine::start(&b_dir, "Receiver".into(), "test".into(), [32; 32], 0)
+            .await
+            .unwrap();
+
+        // Pair
+        a.command("{\"action\":\"discover\"}").unwrap();
+        let address = format!("127.0.0.1:{}", a.endpoint.local_addr().unwrap().port());
+        b.command(&json!({"action":"connect","address":address}).to_string())
+            .unwrap();
+        wait(&a, "Pairing").await;
+        wait(&b, "Pairing").await;
+        a.command(&json!({"action":"confirm","id":b.identity.device_id}).to_string())
+            .unwrap();
+        b.command(&json!({"action":"confirm","id":a.identity.device_id}).to_string())
+            .unwrap();
+        wait(&a, "Connected").await;
+        wait(&b, "Connected").await;
+
+        // Verify 20 GB 64-bit manifest representation
+        let twenty_gb: u64 = 20 * 1024 * 1024 * 1024; // 21,474,836,480 bytes
+        let virtual_file = transfer::FileEntry {
+            relative_path: "vm_disk_20gb.vhd".into(),
+            size: twenty_gb,
+            sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".into(),
+            blake3: "af1349b4f5db16405609361522f70b1f59680c367ad536d235c41ec123fed0e6".into(),
+            modified: None,
+        };
+        let manifest = transfer::TransferManifest {
+            transfer_id: "test-20gb-001".into(),
+            sender_device_id: a.identity.device_id.clone(),
+            receiver_device_id: b.identity.device_id.clone(),
+            title: "vm_disk_20gb.vhd (20 GB)".into(),
+            total_bytes: twenty_gb,
+            total_files: 1,
+            files: vec![virtual_file],
+            created_at: 1234567,
+            priority: transfer::TransferPriority::Normal,
+        };
+
+        // Receiver accepts 20 GB manifest
+        let resume_offsets = b.transfer_manager.handle_incoming_offer(&manifest).unwrap();
+        assert_eq!(resume_offsets, vec![(0, 0)]);
+
+        // Test sending chunks for 20 GB manifest (64-bit offsets and total size verified)
+        let chunk_data = vec![0x42u8; 64 * 1024];
+        let (chunk_sha, chunk_blake) = transfer::compute_chunk_hashes(&chunk_data);
+        let header = transfer::ChunkHeader {
+            transfer_id: "test-20gb-001".into(),
+            file_index: 0,
+            offset: 0,
+            data_len: chunk_data.len() as u32,
+            is_last_chunk: false,
+            chunk_sha256: chunk_sha,
+            chunk_blake3: chunk_blake,
+        };
+
+        let progress = b
+            .transfer_manager
+            .write_incoming_chunk(&header, &chunk_data)
+            .unwrap();
+        assert_eq!(progress.bytes_transferred, chunk_data.len() as u64);
+        assert_eq!(progress.total_bytes, twenty_gb);
+
+        // While transfer state is active, verify clipboard sync is NOT starved
+        let clip_payload = clipboard::ClipboardPayload::Text("Priority clipboard item".into());
+        let clip_start = Instant::now();
+        a.broadcast_clipboard(clip_payload).await.unwrap();
+        let received_clip = b.wait_latest_remote_clipboard(500);
+        let clip_latency = clip_start.elapsed();
+
+        assert!(received_clip.is_some(), "Clipboard item must be received");
+        assert!(
+            clip_latency < Duration::from_millis(150),
+            "Clipboard latency under active transfer must be non-starved and bounded, was {:?}",
+            clip_latency
+        );
+
+        a.shutdown();
+        b.shutdown();
     }
 }

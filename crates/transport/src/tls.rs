@@ -132,8 +132,8 @@ fn tuning() -> Result<Arc<quinn::TransportConfig>, String> {
             .try_into()
             .map_err(|e: quinn::VarIntBoundsExceeded| e.to_string())?,
     ));
-    config.max_concurrent_bidi_streams(8u32.into());
-    config.max_concurrent_uni_streams(0u32.into());
+    config.max_concurrent_bidi_streams(128u32.into());
+    config.max_concurrent_uni_streams(64u32.into());
     config.stream_receive_window(quinn::VarInt::from_u32(16 * 1024 * 1024));
     config.receive_window(quinn::VarInt::from_u32(32 * 1024 * 1024));
     config.send_window(32 * 1024 * 1024);

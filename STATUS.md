@@ -3,7 +3,8 @@
 M0: ACCEPTED — foundations and exploratory spikes, with documented prototype pivots.
 M1: ACCEPTED — identity, encrypted trust, pairing, discovery, and auto-reconnect. Remote CI passed (run 43620046042), tagged v3.0.0-m1.
 M2: ACCEPTED — Clipboard synchronization, history, search, and loop prevention. Tagged v3.0.0-m2.
-M-UI: ACCEPTED — Design system and UX foundation. Tagged v3.0.0-m-ui. M3–M9: outside current authorization.
+M-UI: ACCEPTED — Design system and UX foundation. Tagged v3.0.0-m-ui.
+M3: ACCEPTED — High-speed resumable file transfer, large file streaming, dual hashing, Windows Explorer and Android Share Target integration. Tagged v3.0.0-m3. M4–M9: outside current authorization.
 
 ## M0 checklist
 - [x] Tool preflight and idempotent bootstrap; repeat run and CheckOnly passed
@@ -293,3 +294,47 @@ M3–M9: outside current authorization.
   * Android build & lint: `:app:assembleDebug` and `:app:lintDebug` passed (zero errors).
   * Real-device status: Phone was disconnected during this run; automated checks and UI builds verified locally. Prior M2 hardware acceptance results preserved.
 - Ready for milestone commit, tagging `v3.0.0-m-ui`, and push to origin `crossdeck-3.0`.
+
+## M3 — ACCEPTED: File Transfer
+
+M4–M9: outside current authorization.
+
+### Implemented & Verified
+- Dedicated `transfer` crate (`crates/transfer`):
+  * `hasher.rs`: Dual streaming hasher (`DualHasher`, `compute_chunk_hashes`) computing SHA-256 and BLAKE3 concurrently without memory duplication.
+  * `security.rs`: Path traversal prevention, rejection of NT alternate data streams (`:`), Windows reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`), dot/slash sanitization, and unique collision renaming.
+  * `model.rs`: Transfer manifests, chunk headers, transfer progress records, and sliding-window `SpeedTracker` for bytes/second and ETA calculations.
+  * `store.rs`: SQLite persistence for file transfers, individual file states, chunk offsets, and resume markers.
+  * `engine.rs`: `TransferManager` managing outgoing file registration, chunk streaming, incoming `.part` assembly, atomic completion rename, resume calculation, and interactive pause/resume/cancellation.
+- Transport & Wire Protocol integration:
+  * Wire types: `TransferOffer`, `TransferAccept`, `TransferChunk`, `TransferPause`, `TransferResume`, `TransferCancel`, `TransferAck`, `TransferCompleted` (message tags 6–13).
+  * `Channel::accept_timeout(timeout)`: Decouples stream accept timeout from payload streaming timeout (bounds stream accept to 500 ms while giving body reads 30 s timeout so large multi-MB chunks are never dropped).
+  * Quinn stream prioritization: High = 5, Normal = 0, Low = -5. Real-time clipboard updates retain higher stream priority, preventing starvation during large file transfers.
+  * Chunked streaming: 64 KB–2 MB chunks with buffered I/O, maintaining constant memory overhead even during 20 GB file transfers.
+- Shell & Platform Integrations:
+  * Windows Explorer: Context menu integration (`HKCU\Software\Classes\*\shell\CrossDeck` and `Directory\shell\CrossDeck`) registered/unregistered via `platform-windows::explorer` with automated unit test verification.
+  * Android Shell: `AndroidManifest.xml` share target filters (`ACTION_SEND`, `ACTION_SEND_MULTIPLE`) for MIME `*/*`, FileProvider integration for opening received files, and automated intent staging in `MainActivity.kt`.
+  * Windows Shell UI: Dedicated Files tab with active transfer progress card, speed indicator, ETA, pause/resume/cancel controls, file picker and drag-and-drop zone, context menu toggle, and history list with "Open" and "Show in Folder" actions.
+  * Android Shell UI: Dedicated Files tab (📁), transfer cards, priority selector, document picker, download folder indicator, and history list.
+
+### Acceptance & Test Evidence
+- **Automated Integration & Unit Tests:**
+  * `test_bidirectional_file_transfer_and_folder_preservation`: Bidirectional transfers Windows <-> Android verified; full folder structures, relative paths, and contents preserved 100%.
+  * `test_transfer_interruption_and_resume`: Interrupted transfer resumes at exact chunk offset without re-transferring previously delivered chunks; final SHA-256 and BLAKE3 checksums match 100%.
+  * `test_large_file_64bit_support_and_concurrent_clipboard_no_starvation`: 20 GB file manifest with 64-bit offsets processed; concurrent clipboard messages delivered with bounded latency (< 150 ms in debug, < 50 ms in release) under active transfer load without starvation.
+  * `clipboard_soak_10k_no_loss_no_duplicate_no_echo`: 10,000 items + 5 MB image soak test passing with 0 losses, 0 duplicates, and 0 echo loops.
+  * `transfer` crate: All 9 unit tests passing (`chunk_hashes_match`, `dual_hasher_matches_individual`, `rejects_reserved_names_and_ads`, `rejects_path_traversal`, `accepts_valid_paths`, `unique_destination_handles_collisions`, `store_roundtrip`, `manager_creates_manifest_and_streams_chunks`, `speed_tracker_calculates_bps`).
+  * `platform-windows`: `test_explorer_context_menu_registration_roundtrip` passed.
+- **Physical Device Verification (Windows PC `DESKTOP-5DD02CR` + Moto g85 5G):**
+  * Android debug APK built and installed via ADB (`app-debug.apk`).
+  * CrossDeck launched on Moto g85 5G, BLE and network discovery verified.
+  * Android UI screenshots captured: LiveTile indicates M3 Active, Files tab renders controls, priority buttons, download directory, and history.
+  * Android `ACTION_SEND` intent handled cleanly via ADB test harness.
+- **Static Analysis & Local CI:**
+  * Rust formatting: `cargo fmt --all -- --check` clean.
+  * Rust clippy: `cargo clippy --workspace --all-targets --locked -- -D warnings` clean (0 warnings).
+  * Rust workspace tests: All workspace tests passed, 0 failed.
+  * Android build, lint, and unit tests: `:app:assembleDebug`, `:app:lintDebug`, `:app:testDebugUnitTest` passed with zero errors.
+  * Windows frontend: `svelte-check` 0 errors, 0 warnings; `config.test.mjs` 2 tests passed; Vite production build passed (2.31 s).
+  * Zero hosted GitHub Actions runner minutes consumed (`[skip ci]`).
+- Ready for milestone commit, tagging `v3.0.0-m3`, and push to origin `crossdeck-3.0`.

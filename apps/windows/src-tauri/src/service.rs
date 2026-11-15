@@ -73,6 +73,11 @@ impl ServiceState {
             }
         };
         value["autostart"] = serde_json::json!(platform_windows::autostart_enabled()?);
+        value["explorer_integration"] =
+            serde_json::json!(platform_windows::is_explorer_context_menu_registered());
+        if let Ok(client) = &self.client {
+            value["download_dir"] = serde_json::json!(client.transfer_get_download_dir());
+        }
         value["discovery"]["ble"] = serde_json::json!(
             self.ble
                 .lock()
@@ -147,6 +152,85 @@ impl ServiceState {
             .clipboard_send_text(text)
             .map_err(|e| e.to_string())
     }
+
+    pub fn transfer_send_files(
+        &self,
+        peer_id: String,
+        paths: Vec<String>,
+        priority: Option<String>,
+    ) -> Result<String, String> {
+        self.client
+            .as_ref()
+            .map_err(Clone::clone)?
+            .transfer_send_files(peer_id, paths, priority)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn transfer_pause(&self, transfer_id: String) -> Result<(), String> {
+        self.client
+            .as_ref()
+            .map_err(Clone::clone)?
+            .transfer_pause(transfer_id)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn transfer_resume(&self, transfer_id: String) -> Result<(), String> {
+        self.client
+            .as_ref()
+            .map_err(Clone::clone)?
+            .transfer_resume(transfer_id)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn transfer_cancel(&self, transfer_id: String, reason: String) -> Result<(), String> {
+        self.client
+            .as_ref()
+            .map_err(Clone::clone)?
+            .transfer_cancel(transfer_id, reason)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn transfer_get_progress(
+        &self,
+        transfer_id: String,
+    ) -> Option<platform_android_bridge::BridgeTransferProgress> {
+        self.client
+            .as_ref()
+            .ok()?
+            .transfer_get_progress(transfer_id)
+    }
+
+    pub fn transfer_list(&self, limit: u32) -> Result<String, String> {
+        self.client
+            .as_ref()
+            .map_err(Clone::clone)?
+            .transfer_list(limit)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn transfer_get_download_dir(&self) -> Result<String, String> {
+        Ok(self
+            .client
+            .as_ref()
+            .map_err(Clone::clone)?
+            .transfer_get_download_dir())
+    }
+
+    pub fn transfer_set_download_dir(&self, dir: String) -> Result<(), String> {
+        self.client
+            .as_ref()
+            .map_err(Clone::clone)?
+            .transfer_set_download_dir(dir);
+        Ok(())
+    }
+
+    pub fn open_file(&self, path: String) -> Result<(), String> {
+        platform_windows::open_path(std::path::Path::new(&path))
+    }
+
+    pub fn show_in_folder(&self, path: String) -> Result<(), String> {
+        platform_windows::show_in_folder(std::path::Path::new(&path))
+    }
 }
 
 type Started = (
@@ -219,6 +303,9 @@ fn start(app: &tauri::App) -> Result<Started, String> {
             true,
             &std::env::current_exe().map_err(|e| e.to_string())?,
         )?;
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = platform_windows::register_explorer_context_menu(&exe);
+        }
         std::fs::write(marker, b"1").map_err(|e| e.to_string())?;
     }
     Ok((client, network, clipboard))
