@@ -37,6 +37,8 @@ class CrossDeckApplication : Application() {
         synchronized(lock) { client().clipboardHistory(query, kindStr, pinnedOnly, limit.toUInt()) }
     fun clipboardGet(id: String): String = synchronized(lock) { client().clipboardGet(id) }
     fun clipboardPollLatest(): String? = synchronized(lock) { client?.clipboardPollLatest() }
+    fun clipboardWaitLatest(timeoutMs: Long): uniffi.platform_android_bridge.BridgeClipboardItem? =
+        synchronized(lock) { client?.clipboardWaitLatest(timeoutMs.toUInt()) }
     fun nearbyStatus() = nearbyStatus
     fun setNearbyStatus(status: String) { nearbyStatus = status }
     fun shutdown() = synchronized(lock) { client?.shutdown(); client = null }

@@ -14,7 +14,12 @@ use std::{
 use windows::{
     Win32::{
         Foundation::{HANDLE, HGLOBAL, HMODULE, HWND, LPARAM, LRESULT, WPARAM},
+        Graphics::Imaging::{
+            CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICImagingFactory,
+            WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+        },
         System::{
+            Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
             DataExchange::{
                 AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
                 IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
@@ -23,7 +28,7 @@ use windows::{
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
         },
         UI::{
-            Shell::{DragQueryFileW, HDROP},
+            Shell::{DragQueryFileW, HDROP, SHCreateMemStream},
             WindowsAndMessaging::{
                 CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
                 DispatchMessageW, GetMessageW, MSG, PostMessageW, RegisterClassExW,
@@ -382,7 +387,11 @@ unsafe fn read_html_format(cf_html: u32) -> Option<ClipboardPayload> {
     }
 
     let html = if let (Some(s), Some(e)) = (start_frag, end_frag) {
-        if s <= e && e <= raw_str.len() {
+        if s <= e
+            && e <= raw_str.len()
+            && raw_str.is_char_boundary(s)
+            && raw_str.is_char_boundary(e)
+        {
             raw_str[s..e].to_string()
         } else {
             raw_str
@@ -435,7 +444,7 @@ unsafe fn read_image_format(cf_png: u32) -> Option<ClipboardPayload> {
         }
     }
 
-    let (format_id, is_v5) = if IsClipboardFormatAvailable(CF_DIBV5_ID).is_ok() {
+    let (format_id, _is_v5) = if IsClipboardFormatAvailable(CF_DIBV5_ID).is_ok() {
         (CF_DIBV5_ID, true)
     } else {
         (CF_DIB_ID, false)
@@ -463,16 +472,15 @@ unsafe fn read_image_format(cf_png: u32) -> Option<ClipboardPayload> {
     };
     let total_bytes = calc_bytes.min(alloc_size).min(5 * 1024 * 1024);
     let data_slice = std::slice::from_raw_parts(ptr as *const u8, total_bytes);
-    let data = data_slice.to_vec();
+    let raw_dib = data_slice.to_vec();
 
     let _ = GlobalUnlock(h_mem);
 
+    // Convert raw Windows CF_DIB into standard BMP so all devices receive standard image format
+    let data = dib_to_bmp(&raw_dib);
+
     Some(ClipboardPayload::Image {
-        mime_type: if is_v5 {
-            "image/x-dibv5".to_string()
-        } else {
-            "image/bmp".to_string()
-        },
+        mime_type: "image/bmp".to_string(),
         data,
         width: Some(width),
         height: Some(height),
@@ -562,6 +570,7 @@ pub fn write_clipboard(
                 if data.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'])
                     || mime_type.contains("png")
                 {
+                    // 1. Set cf_png for apps that support raw PNG
                     if cf_png != 0
                         && let Ok(h_mem) = GlobalAlloc(GMEM_MOVEABLE, data.len())
                     {
@@ -576,30 +585,43 @@ pub fn write_clipboard(
                             let _ = SetClipboardData(cf_png, Some(HANDLE(h_mem.0)));
                         }
                     }
+                    // 2. ALSO decode to DIB and set CF_DIB so all standard Windows apps (Paint, Word, Discord, browsers) can paste it!
+                    if let Some(dib) = png_to_dib_wic(data)
+                        && let Ok(h_dib) = GlobalAlloc(GMEM_MOVEABLE, dib.len())
+                    {
+                        let p_dib = GlobalLock(h_dib);
+                        if !p_dib.is_null() {
+                            std::ptr::copy_nonoverlapping(
+                                dib.as_ptr(),
+                                p_dib as *mut u8,
+                                dib.len(),
+                            );
+                            let _ = GlobalUnlock(h_dib);
+                            let _ = SetClipboardData(CF_DIB_ID, Some(HANDLE(h_dib.0)));
+                        }
+                    }
                 } else {
-                    let is_v5 = if data.len() >= 4 {
-                        u32::from_le_bytes(data[0..4].try_into().unwrap_or([0; 4])) >= 120
+                    // Extract DIB slice (skipping 14-byte BITMAPFILEHEADER if present)
+                    let dib = bmp_to_dib(data);
+                    let is_v5 = if dib.len() >= 4 {
+                        u32::from_le_bytes(dib[0..4].try_into().unwrap_or([0; 4])) >= 120
                     } else {
                         false
                     };
                     let target_format = if is_v5 { CF_DIBV5_ID } else { CF_DIB_ID };
-                    if let Ok(h_mem) = GlobalAlloc(GMEM_MOVEABLE, data.len()) {
+                    if let Ok(h_mem) = GlobalAlloc(GMEM_MOVEABLE, dib.len()) {
                         let ptr = GlobalLock(h_mem);
                         if !ptr.is_null() {
-                            std::ptr::copy_nonoverlapping(
-                                data.as_ptr(),
-                                ptr as *mut u8,
-                                data.len(),
-                            );
+                            std::ptr::copy_nonoverlapping(dib.as_ptr(), ptr as *mut u8, dib.len());
                             let _ = GlobalUnlock(h_mem);
                             let _ = SetClipboardData(target_format, Some(HANDLE(h_mem.0)));
-                            if is_v5 && let Ok(h_leg) = GlobalAlloc(GMEM_MOVEABLE, data.len()) {
+                            if is_v5 && let Ok(h_leg) = GlobalAlloc(GMEM_MOVEABLE, dib.len()) {
                                 let p_leg = GlobalLock(h_leg);
                                 if !p_leg.is_null() {
                                     std::ptr::copy_nonoverlapping(
-                                        data.as_ptr(),
+                                        dib.as_ptr(),
                                         p_leg as *mut u8,
-                                        data.len(),
+                                        dib.len(),
                                     );
                                     let _ = GlobalUnlock(h_leg);
                                     let _ = SetClipboardData(CF_DIB_ID, Some(HANDLE(h_leg.0)));
@@ -706,6 +728,135 @@ fn format_cf_html(html: &str) -> String {
     format!("{header_filled}{pre}{html}{post}")
 }
 
+/// Converts a raw Windows CF_DIB / CF_DIBV5 byte buffer into a standard BMP file byte buffer
+/// by prepending the 14-byte BITMAPFILEHEADER.
+pub fn dib_to_bmp(dib: &[u8]) -> Vec<u8> {
+    if dib.len() < 40 || dib.starts_with(b"BM") {
+        return dib.to_vec();
+    }
+    let header_size = u32::from_le_bytes(dib[0..4].try_into().unwrap_or([0; 4])) as usize;
+    let bit_count = if dib.len() >= 16 {
+        u16::from_le_bytes(dib[14..16].try_into().unwrap_or([0; 2])) as usize
+    } else {
+        0
+    };
+    let compression = if dib.len() >= 20 {
+        u32::from_le_bytes(dib[16..20].try_into().unwrap_or([0; 4])) as usize
+    } else {
+        0
+    };
+    let clr_used = if dib.len() >= 36 {
+        u32::from_le_bytes(dib[32..36].try_into().unwrap_or([0; 4])) as usize
+    } else {
+        0
+    };
+
+    let palette_size = if header_size == 40 {
+        if clr_used > 0 {
+            clr_used * 4
+        } else if bit_count <= 8 && bit_count > 0 {
+            (1 << bit_count) * 4
+        } else if (bit_count == 16 || bit_count == 32) && compression == 3 {
+            12
+        } else {
+            0
+        }
+    } else {
+        if clr_used > 0 {
+            clr_used * 4
+        } else if bit_count <= 8 && bit_count > 0 {
+            (1 << bit_count) * 4
+        } else {
+            0
+        }
+    };
+
+    let off_bits = (14 + header_size + palette_size) as u32;
+    let total_size = (14 + dib.len()) as u32;
+
+    let mut bmp = Vec::with_capacity(14 + dib.len());
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&total_size.to_le_bytes());
+    bmp.extend_from_slice(&[0u8; 4]); // bfReserved1, bfReserved2
+    bmp.extend_from_slice(&off_bits.to_le_bytes());
+    bmp.extend_from_slice(dib);
+    bmp
+}
+
+/// Extracts the raw DIB byte slice from a BMP file buffer by skipping the 14-byte BITMAPFILEHEADER.
+pub fn bmp_to_dib(bmp: &[u8]) -> &[u8] {
+    if bmp.starts_with(b"BM") && bmp.len() > 14 {
+        &bmp[14..]
+    } else {
+        bmp
+    }
+}
+
+/// Decodes PNG or JPEG image bytes to standard 32-bit BGRA DIB using Windows Imaging Component (WIC).
+#[cfg(windows)]
+pub fn png_to_dib_wic(bytes: &[u8]) -> Option<Vec<u8>> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let stream = SHCreateMemStream(Some(bytes))?;
+        let factory: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let decoder = factory
+            .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let converter = factory.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+        let (mut width, mut height) = (0u32, 0u32);
+        converter.GetSize(&mut width, &mut height).ok()?;
+        if width == 0 || height == 0 || width > 16384 || height > 16384 {
+            return None;
+        }
+
+        let stride = width.checked_mul(4)?;
+        let pixel_bytes = stride.checked_mul(height)? as usize;
+        let mut pixels = vec![0u8; pixel_bytes];
+        converter
+            .CopyPixels(std::ptr::null(), stride, &mut pixels)
+            .ok()?;
+
+        // Flip to bottom-up order for standard CF_DIB compatibility
+        let mut bottom_up_pixels = vec![0u8; pixel_bytes];
+        let stride_sz = stride as usize;
+        for row in 0..(height as usize) {
+            let src_start = row * stride_sz;
+            let dst_start = (height as usize - 1 - row) * stride_sz;
+            bottom_up_pixels[dst_start..dst_start + stride_sz]
+                .copy_from_slice(&pixels[src_start..src_start + stride_sz]);
+        }
+
+        let header_size = 40u32;
+        let mut dib = Vec::with_capacity(40 + pixel_bytes);
+        dib.extend_from_slice(&header_size.to_le_bytes()); // biSize
+        dib.extend_from_slice(&(width as i32).to_le_bytes()); // biWidth
+        dib.extend_from_slice(&(height as i32).to_le_bytes()); // biHeight (positive = bottom-up)
+        dib.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+        dib.extend_from_slice(&32u16.to_le_bytes()); // biBitCount
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biCompression (BI_RGB)
+        dib.extend_from_slice(&(pixel_bytes as u32).to_le_bytes()); // biSizeImage
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biXPelsPerMeter
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biYPelsPerMeter
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+        dib.extend_from_slice(&bottom_up_pixels);
+
+        Some(dib)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -802,6 +953,41 @@ mod tests {
                 other => panic!("Expected Image payload, got: {:?}", other),
             }
         }
+    }
+
+    #[test]
+    fn test_dib_to_bmp_and_bmp_to_dib_roundtrip() {
+        // Construct a minimal 1x1 24-bit DIB
+        let mut dib = Vec::new();
+        dib.extend_from_slice(&40u32.to_le_bytes()); // biSize
+        dib.extend_from_slice(&1i32.to_le_bytes()); // biWidth
+        dib.extend_from_slice(&1i32.to_le_bytes()); // biHeight
+        dib.extend_from_slice(&1u16.to_le_bytes()); // biPlanes
+        dib.extend_from_slice(&24u16.to_le_bytes()); // biBitCount
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biCompression
+        dib.extend_from_slice(&4u32.to_le_bytes()); // biSizeImage (1 pixel row padded to 4 bytes)
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biXPelsPerMeter
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biYPelsPerMeter
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biClrUsed
+        dib.extend_from_slice(&0u32.to_le_bytes()); // biClrImportant
+        dib.extend_from_slice(&[0x12, 0x34, 0x56, 0x00]); // 24-bit BGR pixel + 1 byte pad
+
+        let bmp = dib_to_bmp(&dib);
+        assert_eq!(&bmp[0..2], b"BM", "Must have BM magic bytes");
+        let total_size = u32::from_le_bytes(bmp[2..6].try_into().unwrap());
+        assert_eq!(total_size, 14 + dib.len() as u32);
+        let off_bits = u32::from_le_bytes(bmp[10..14].try_into().unwrap());
+        assert_eq!(
+            off_bits, 54,
+            "Offset to bits for 24-bit DIB is 14 + 40 = 54"
+        );
+
+        let extracted_dib = bmp_to_dib(&bmp);
+        assert_eq!(
+            extracted_dib,
+            dib.as_slice(),
+            "Extracted DIB must match original DIB exactly"
+        );
     }
 
     #[test]

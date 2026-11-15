@@ -19,11 +19,37 @@ impl NonceSequence for OneNonce {
 pub struct ClipboardStore {
     connection: Mutex<Connection>,
     key: [u8; 32],
+    search_cache: Mutex<Vec<ClipboardSummary>>,
 }
 
 impl ClipboardStore {
     pub fn open(path: &Path, master_key: [u8; 32]) -> Result<Self, String> {
         let connection = Connection::open(path).map_err(|e| e.to_string())?;
+
+        // Check if legacy table exists with unencrypted preview column and migrate
+        let has_legacy_preview: bool = connection
+            .prepare("PRAGMA table_info(clipboard_history)")
+            .and_then(|mut stmt| {
+                let mut rows = stmt.query([])?;
+                let mut has_preview = false;
+                let mut has_preview_cipher = false;
+                while let Some(row) = rows.next()? {
+                    let col_name: String = row.get(1)?;
+                    if col_name == "preview" {
+                        has_preview = true;
+                    }
+                    if col_name == "preview_ciphertext" {
+                        has_preview_cipher = true;
+                    }
+                }
+                Ok(has_preview && !has_preview_cipher)
+            })
+            .unwrap_or(false);
+
+        if has_legacy_preview {
+            let _ = connection.execute_batch("DROP TABLE clipboard_history;");
+        }
+
         connection
             .execute_batch(
                 "PRAGMA journal_mode=WAL;
@@ -33,7 +59,8 @@ impl ClipboardStore {
                      origin TEXT NOT NULL,
                      kind TEXT NOT NULL,
                      content_hash BLOB NOT NULL,
-                     preview TEXT NOT NULL,
+                     preview_nonce BLOB NOT NULL,
+                     preview_ciphertext BLOB NOT NULL,
                      size_bytes INTEGER NOT NULL,
                      pinned INTEGER NOT NULL DEFAULT 0,
                      hlc_ms INTEGER NOT NULL,
@@ -49,9 +76,70 @@ impl ClipboardStore {
             )
             .map_err(|e| e.to_string())?;
 
+        // Decrypt previews to build in-memory search index
+        let mut search_cache = Vec::new();
+        {
+            let mut stmt = connection
+                .prepare(
+                    "SELECT id, origin, kind, preview_nonce, preview_ciphertext, size_bytes, pinned, created_at_ms
+                     FROM clipboard_history ORDER BY created_at_ms DESC",
+                )
+                .map_err(|e| e.to_string())?;
+
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Vec<u8>>(3)?,
+                        row.get::<_, Vec<u8>>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, i32>(6)?,
+                        row.get::<_, i64>(7)?,
+                    ))
+                })
+                .map_err(|e| e.to_string())?;
+
+            for (id, origin, kind_str, p_nonce_vec, p_cipher, size_bytes, pinned, created_at_ms) in
+                rows.flatten()
+            {
+                if p_nonce_vec.len() == 12 {
+                    let mut p_nonce = [0u8; 12];
+                    p_nonce.copy_from_slice(&p_nonce_vec);
+                    if let Ok(dec_preview_bytes) = Self::decrypt_raw(
+                        &master_key,
+                        &format!("{id}:preview"),
+                        &p_nonce,
+                        &p_cipher,
+                    ) && let Ok(preview) = String::from_utf8(dec_preview_bytes)
+                    {
+                        let kind = match kind_str.as_str() {
+                            "text" => ClipboardKind::Text,
+                            "html" => ClipboardKind::Html,
+                            "link" => ClipboardKind::Link,
+                            "image" => ClipboardKind::Image,
+                            "files" => ClipboardKind::Files,
+                            _ => ClipboardKind::Text,
+                        };
+                        search_cache.push(ClipboardSummary {
+                            id,
+                            origin_device_id: origin,
+                            kind,
+                            preview,
+                            size_bytes: size_bytes as usize,
+                            pinned: pinned != 0,
+                            created_at_ms: created_at_ms as u64,
+                        });
+                    }
+                }
+            }
+        }
+
         Ok(Self {
             connection: Mutex::new(connection),
             key: master_key,
+            search_cache: Mutex::new(search_cache),
         })
     }
 
@@ -64,6 +152,9 @@ impl ClipboardStore {
             };
         let plaintext = postcard::to_allocvec(&item.payload).map_err(|e| e.to_string())?;
         let (nonce, ciphertext) = self.encrypt(&item.id, &plaintext)?;
+        let (preview_nonce, preview_ciphertext) =
+            self.encrypt(&format!("{}:preview", item.id), preview.as_bytes())?;
+
         let kind_str = match item.kind {
             ClipboardKind::Text => "text",
             ClipboardKind::Html => "html",
@@ -75,12 +166,13 @@ impl ClipboardStore {
         let conn = self.connection.lock().map_err(|_| "db mutex poisoned")?;
         conn.execute(
             "INSERT INTO clipboard_history (
-                id, origin, kind, content_hash, preview, size_bytes, pinned,
+                id, origin, kind, content_hash, preview_nonce, preview_ciphertext, size_bytes, pinned,
                 hlc_ms, hlc_count, created_at_ms, nonce, ciphertext
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
             ON CONFLICT(id) DO UPDATE SET
                 origin=excluded.origin,
-                preview=excluded.preview,
+                preview_nonce=excluded.preview_nonce,
+                preview_ciphertext=excluded.preview_ciphertext,
                 pinned=excluded.pinned,
                 hlc_ms=excluded.hlc_ms,
                 hlc_count=excluded.hlc_count,
@@ -91,7 +183,8 @@ impl ClipboardStore {
                 item.origin_device_id,
                 kind_str,
                 item.content_hash.as_slice(),
-                preview,
+                preview_nonce.as_slice(),
+                preview_ciphertext.as_slice(),
                 item.size_bytes as i64,
                 if item.pinned { 1 } else { 0 },
                 item.hlc.physical_ms as i64,
@@ -103,6 +196,24 @@ impl ClipboardStore {
         )
         .map_err(|e| e.to_string())?;
 
+        // Update in-memory search index
+        if let Ok(mut cache) = self.search_cache.lock() {
+            let summary = ClipboardSummary {
+                id: item.id.clone(),
+                origin_device_id: item.origin_device_id.clone(),
+                kind: item.kind,
+                preview,
+                size_bytes: item.size_bytes,
+                pinned: item.pinned,
+                created_at_ms: item.created_at_ms,
+            };
+            if let Some(pos) = cache.iter().position(|s| s.id == item.id) {
+                cache[pos] = summary;
+            } else {
+                cache.insert(0, summary);
+            }
+        }
+
         Ok(())
     }
 
@@ -110,7 +221,7 @@ impl ClipboardStore {
         let conn = self.connection.lock().map_err(|_| "db mutex poisoned")?;
         let mut stmt = conn
             .prepare(
-                "SELECT id, origin, kind, content_hash, preview, size_bytes, pinned,
+                "SELECT id, origin, kind, content_hash, preview_nonce, preview_ciphertext, size_bytes, pinned,
                         hlc_ms, hlc_count, created_at_ms, nonce, ciphertext
                  FROM clipboard_history WHERE id = ?1",
             )
@@ -123,14 +234,15 @@ impl ClipboardStore {
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, Vec<u8>>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, i64>(5)?,
-                    row.get::<_, i32>(6)?,
-                    row.get::<_, i64>(7)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                    row.get::<_, Vec<u8>>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i32>(7)?,
                     row.get::<_, i64>(8)?,
                     row.get::<_, i64>(9)?,
-                    row.get::<_, Vec<u8>>(10)?,
+                    row.get::<_, i64>(10)?,
                     row.get::<_, Vec<u8>>(11)?,
+                    row.get::<_, Vec<u8>>(12)?,
                 ))
             })
             .optional()
@@ -144,7 +256,8 @@ impl ClipboardStore {
             origin,
             kind_str,
             hash_vec,
-            preview,
+            p_nonce_vec,
+            p_ciphertext,
             size_bytes,
             pinned_i,
             hlc_ms,
@@ -171,6 +284,15 @@ impl ClipboardStore {
             return Err("invalid hash length".into());
         }
         content_hash.copy_from_slice(&hash_vec);
+
+        let mut p_nonce = [0u8; 12];
+        if p_nonce_vec.len() != 12 {
+            return Err("invalid preview nonce length".into());
+        }
+        p_nonce.copy_from_slice(&p_nonce_vec);
+
+        let preview_bytes = self.decrypt(&format!("{id}:preview"), &p_nonce, &p_ciphertext)?;
+        let preview = String::from_utf8(preview_bytes).map_err(|e| e.to_string())?;
 
         let mut nonce = [0u8; 12];
         if nonce_vec.len() != 12 {
@@ -204,6 +326,9 @@ impl ClipboardStore {
         let conn = self.connection.lock().map_err(|_| "db mutex poisoned")?;
         conn.execute("DELETE FROM clipboard_history WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
+        if let Ok(mut cache) = self.search_cache.lock() {
+            cache.retain(|s| s.id != id);
+        }
         Ok(())
     }
 
@@ -214,6 +339,11 @@ impl ClipboardStore {
             params![if pinned { 1 } else { 0 }, id],
         )
         .map_err(|e| e.to_string())?;
+        if let Ok(mut cache) = self.search_cache.lock()
+            && let Some(item) = cache.iter_mut().find(|s| s.id == id)
+        {
+            item.pinned = pinned;
+        }
         Ok(())
     }
 
@@ -222,9 +352,15 @@ impl ClipboardStore {
         if keep_pinned {
             conn.execute("DELETE FROM clipboard_history WHERE pinned = 0", params![])
                 .map_err(|e| e.to_string())?;
+            if let Ok(mut cache) = self.search_cache.lock() {
+                cache.retain(|s| s.pinned);
+            }
         } else {
             conn.execute("DELETE FROM clipboard_history", params![])
                 .map_err(|e| e.to_string())?;
+            if let Ok(mut cache) = self.search_cache.lock() {
+                cache.clear();
+            }
         }
         Ok(())
     }
@@ -265,7 +401,17 @@ impl ClipboardStore {
             0
         };
 
-        Ok(pruned_by_age + pruned_by_count)
+        let total_pruned = pruned_by_age + pruned_by_count;
+        if total_pruned > 0
+            && let Ok(mut cache) = self.search_cache.lock()
+        {
+            cache.retain(|s| s.pinned || (s.created_at_ms as i64 >= cutoff_ms));
+            if cache.len() > max_items {
+                cache.truncate(max_items);
+            }
+        }
+
+        Ok(total_pruned)
     }
 
     pub fn search(
@@ -275,73 +421,30 @@ impl ClipboardStore {
         pinned_only: bool,
         limit: usize,
     ) -> Result<Vec<ClipboardSummary>, String> {
-        let conn = self.connection.lock().map_err(|_| "db mutex poisoned")?;
-        let query_pattern = format!("%{}%", query.trim());
-        let kind_str = kind_filter.map(|k| match k {
-            ClipboardKind::Text => "text",
-            ClipboardKind::Html => "html",
-            ClipboardKind::Link => "link",
-            ClipboardKind::Image => "image",
-            ClipboardKind::Files => "files",
-        });
+        let cache = self
+            .search_cache
+            .lock()
+            .map_err(|_| "search cache poisoned")?;
+        let query_clean = query.trim().to_lowercase();
 
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, origin, kind, preview, size_bytes, pinned, created_at_ms
-                 FROM clipboard_history
-                 WHERE (?1 = '' OR preview LIKE ?2)
-                   AND (?3 IS NULL OR kind = ?3)
-                   AND (?4 = 0 OR pinned = 1)
-                 ORDER BY created_at_ms DESC
-                 LIMIT ?5",
-            )
-            .map_err(|e| e.to_string())?;
+        let results: Vec<ClipboardSummary> = cache
+            .iter()
+            .filter(|s| {
+                if pinned_only && !s.pinned {
+                    return false;
+                }
+                if let Some(ref k) = kind_filter
+                    && &s.kind != k
+                {
+                    return false;
+                }
+                query_clean.is_empty() || s.preview.to_lowercase().contains(&query_clean)
+            })
+            .take(limit.max(1))
+            .cloned()
+            .collect();
 
-        let rows = stmt
-            .query_map(
-                params![
-                    query.trim(),
-                    query_pattern,
-                    kind_str,
-                    if pinned_only { 1 } else { 0 },
-                    limit.max(1) as i64,
-                ],
-                |row| {
-                    let id: String = row.get(0)?;
-                    let origin: String = row.get(1)?;
-                    let k_str: String = row.get(2)?;
-                    let preview: String = row.get(3)?;
-                    let size_bytes: i64 = row.get(4)?;
-                    let pinned: i32 = row.get(5)?;
-                    let created_at_ms: i64 = row.get(6)?;
-
-                    let kind = match k_str.as_str() {
-                        "text" => ClipboardKind::Text,
-                        "html" => ClipboardKind::Html,
-                        "link" => ClipboardKind::Link,
-                        "image" => ClipboardKind::Image,
-                        "files" => ClipboardKind::Files,
-                        _ => ClipboardKind::Text,
-                    };
-
-                    Ok(ClipboardSummary {
-                        id,
-                        origin_device_id: origin,
-                        kind,
-                        preview,
-                        size_bytes: size_bytes as usize,
-                        pinned: pinned != 0,
-                        created_at_ms: created_at_ms as u64,
-                    })
-                },
-            )
-            .map_err(|e| e.to_string())?;
-
-        let mut summaries = Vec::new();
-        for r in rows {
-            summaries.push(r.map_err(|e| e.to_string())?);
-        }
-        Ok(summaries)
+        Ok(results)
     }
 
     pub fn list_recent(&self, limit: usize) -> Result<Vec<ClipboardSummary>, String> {
@@ -349,29 +452,47 @@ impl ClipboardStore {
     }
 
     fn encrypt(&self, id: &str, plaintext: &[u8]) -> Result<([u8; 12], Vec<u8>), String> {
+        Self::encrypt_raw(&self.key, id, plaintext)
+    }
+
+    fn decrypt(&self, id: &str, nonce: &[u8; 12], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+        Self::decrypt_raw(&self.key, id, nonce, ciphertext)
+    }
+
+    fn encrypt_raw(
+        key: &[u8; 32],
+        id: &str,
+        plaintext: &[u8],
+    ) -> Result<([u8; 12], Vec<u8>), String> {
         let rng = SystemRandom::new();
         let mut nonce = [0u8; 12];
         rng.fill(&mut nonce)
             .map_err(|_| "nonce generation failed")?;
 
-        let unbound = UnboundKey::new(&AES_256_GCM, &self.key).map_err(|_| "unbound key error")?;
-        let mut key = SealingKey::new(unbound, OneNonce(Some(nonce)));
+        let unbound = UnboundKey::new(&AES_256_GCM, key).map_err(|_| "unbound key error")?;
+        let mut sealing_key = SealingKey::new(unbound, OneNonce(Some(nonce)));
         let aad = aead::Aad::from(id.as_bytes());
 
         let mut ciphertext = plaintext.to_vec();
-        key.seal_in_place_append_tag(aad, &mut ciphertext)
+        sealing_key
+            .seal_in_place_append_tag(aad, &mut ciphertext)
             .map_err(|_| "encryption error")?;
 
         Ok((nonce, ciphertext))
     }
 
-    fn decrypt(&self, id: &str, nonce: &[u8; 12], ciphertext: &[u8]) -> Result<Vec<u8>, String> {
-        let unbound = UnboundKey::new(&AES_256_GCM, &self.key).map_err(|_| "unbound key error")?;
-        let mut key = OpeningKey::new(unbound, OneNonce(Some(*nonce)));
+    fn decrypt_raw(
+        key: &[u8; 32],
+        id: &str,
+        nonce: &[u8; 12],
+        ciphertext: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let unbound = UnboundKey::new(&AES_256_GCM, key).map_err(|_| "unbound key error")?;
+        let mut opening_key = OpeningKey::new(unbound, OneNonce(Some(*nonce)));
         let aad = aead::Aad::from(id.as_bytes());
 
         let mut buffer = ciphertext.to_vec();
-        let plaintext = key
+        let plaintext = opening_key
             .open_in_place(aad, &mut buffer)
             .map_err(|_| "decryption error / authentication failed")?;
 
@@ -430,6 +551,70 @@ mod tests {
         store.clear(true).unwrap();
         assert!(store.get_item(&item1.id).unwrap().is_some());
         assert!(store.get_item(&item2.id).unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn previews_and_payloads_are_encrypted_at_rest_in_sqlite() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("cd_clip_enc_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let db_path = temp_dir.join("encrypted_clipboard.sqlite");
+
+        let master_key = [42u8; 32];
+        let store = ClipboardStore::open(&db_path, master_key).unwrap();
+
+        let secret_text = "SuperSecretPassword12345!DontLeakMeToDisk";
+        let item = new_clipboard_item(
+            "dev-pc",
+            HybridClock::now("dev-pc"),
+            ClipboardPayload::Text(secret_text.into()),
+        );
+        store.save_item(&item).unwrap();
+        drop(store);
+
+        // 1. Read raw file bytes from disk to verify plaintext does NOT exist anywhere in the SQLite file
+        let raw_db_bytes = std::fs::read(&db_path).unwrap();
+        let raw_str = String::from_utf8_lossy(&raw_db_bytes);
+        assert!(
+            !raw_str.contains("SuperSecretPassword"),
+            "Database file at rest must NOT contain unencrypted text or preview!"
+        );
+
+        // 2. Open raw SQLite connection directly without key to verify schema has NO plain preview column
+        let raw_conn = Connection::open(&db_path).unwrap();
+        let mut stmt = raw_conn
+            .prepare("PRAGMA table_info(clipboard_history)")
+            .unwrap();
+        let mut columns = Vec::new();
+        let mut rows = stmt.query([]).unwrap();
+        while let Some(r) = rows.next().unwrap() {
+            columns.push(r.get::<_, String>(1).unwrap());
+        }
+        assert!(
+            !columns.contains(&"preview".to_string()),
+            "Database table must NOT contain an unencrypted preview column"
+        );
+        assert!(columns.contains(&"preview_ciphertext".to_string()));
+        assert!(columns.contains(&"preview_nonce".to_string()));
+
+        // 3. Opening with wrong key must fail to decrypt
+        let wrong_store = ClipboardStore::open(&db_path, [0u8; 32]).unwrap();
+        assert!(wrong_store.get_item(&item.id).is_err());
+        assert!(
+            wrong_store
+                .search("Secret", None, false, 10)
+                .unwrap()
+                .is_empty()
+        );
+
+        // 4. Opening with correct key restores decrypted previews in memory
+        let right_store = ClipboardStore::open(&db_path, master_key).unwrap();
+        let results = right_store.search("Secret", None, false, 10).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].preview, secret_text);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

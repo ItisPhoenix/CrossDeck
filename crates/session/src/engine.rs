@@ -46,6 +46,7 @@ pub struct Engine {
     pub echo_detector: Arc<Mutex<clipboard::EchoDetector>>,
     hlc: Mutex<clipboard::HybridClock>,
     clipboard_rx_queue: Mutex<std::collections::VecDeque<clipboard::ClipboardItem>>,
+    clipboard_rx_condvar: std::sync::Condvar,
     on_clipboard_rx: Mutex<Option<ClipboardRxCallback>>,
     endpoint: quinn::Endpoint,
     policy: Arc<RwLock<transport::Policy>>,
@@ -181,7 +182,8 @@ impl Engine {
         let clipboard_store = Arc::new(clipboard::ClipboardStore::open(&clipboard_db, key)?);
         let echo_detector = Arc::new(Mutex::new(clipboard::EchoDetector::default()));
         let hlc = Mutex::new(clipboard::HybridClock::now(&identity.device_id));
-        let clipboard_rx_queue = Mutex::new(std::collections::VecDeque::with_capacity(100));
+        let clipboard_rx_queue = Mutex::new(std::collections::VecDeque::with_capacity(1000));
+        let clipboard_rx_condvar = std::sync::Condvar::new();
         let on_clipboard_rx = Mutex::new(None);
         let engine = Arc::new(Self {
             identity,
@@ -191,6 +193,7 @@ impl Engine {
             echo_detector,
             hlc,
             clipboard_rx_queue,
+            clipboard_rx_condvar,
             on_clipboard_rx,
             endpoint,
             policy,
@@ -454,6 +457,24 @@ impl Engine {
     pub fn poll_latest_remote_clipboard(&self) -> Option<clipboard::ClipboardItem> {
         self.clipboard_rx_queue.lock().ok()?.pop_front()
     }
+    pub fn wait_latest_remote_clipboard(
+        &self,
+        timeout_ms: u32,
+    ) -> Option<clipboard::ClipboardItem> {
+        let mut queue = self.clipboard_rx_queue.lock().ok()?;
+        if let Some(item) = queue.pop_front() {
+            return Some(item);
+        }
+        if timeout_ms == 0 {
+            return None;
+        }
+        let (guard, _) = self
+            .clipboard_rx_condvar
+            .wait_timeout(queue, Duration::from_millis(timeout_ms as u64))
+            .ok()?;
+        let mut queue = guard;
+        queue.pop_front()
+    }
     pub fn on_clipboard(&self, callback: Arc<dyn Fn(clipboard::ClipboardItem) + Send + Sync>) {
         if let Ok(mut rx) = self.on_clipboard_rx.lock() {
             *rx = Some(callback);
@@ -498,8 +519,16 @@ impl Engine {
                 .collect::<Vec<_>>()
         };
 
+        let mut send_errors = 0;
         for ch in &channels {
-            let _ = wire::request(ch, &Message::Clipboard { item: item.clone() }).await;
+            if let Err(e) = wire::request(ch, &Message::Clipboard { item: item.clone() }).await {
+                send_errors += 1;
+                let _ = e;
+            }
+        }
+        if !channels.is_empty() && send_errors == channels.len() {
+            self.record("clipboard_send_failed");
+            return Err("failed to deliver clipboard to connected peer(s)".into());
         }
 
         Ok(item)
@@ -948,10 +977,11 @@ impl Engine {
                         }
                         let _ = self.clipboard_store.save_item(&item);
                         if let Ok(mut queue) = self.clipboard_rx_queue.lock() {
-                            if queue.len() >= 100 {
+                            if queue.len() >= 10_000 {
                                 queue.pop_front();
                             }
                             queue.push_back(item.clone());
+                            self.clipboard_rx_condvar.notify_all();
                         }
                         let cb = self.on_clipboard_rx.lock().ok().and_then(|g| g.clone());
                         if let Some(cb) = cb {

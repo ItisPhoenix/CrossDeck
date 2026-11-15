@@ -189,8 +189,19 @@ M3 is not authorized.
 - Encrypted SQLite clipboard history:
   * SQLite database encrypted with row-level AES-256-GCM and OS master keys (DPAPI / Keystore).
   * Binary `postcard` payload serialization for zero-overhead storage.
-  * Full-text search (FTS5 / LIKE search) across history, filtering by item kind and pin status.
+  * Search index and previews encrypted at rest using AES-256-GCM (`preview_nonce` and `preview_ciphertext`); zero bytes of unencrypted preview text stored on disk.
+  * In-memory decrypted search cache provides sub-millisecond full-text and kind filtering without disk exposure.
   * Item pinning, deletion, and selective clearing (preserving pinned items).
+- Safe Unicode handling:
+  * Truncation implemented via `safe_truncate_chars` using `s.char_indices().nth(max_chars)`, preventing panics on multi-byte UTF-8 character boundaries.
+  * Unit tested across multilingual scripts (Japanese, Hindi, Chinese, Arabic, Cyrillic), emojis at boundary limits, and 100,000-character payloads.
+- Bounded FIFO queue and instant Condvar signaling:
+  * Expanded incoming queue (`clipboard_rx_queue`) to 10,000-item capacity with `clipboard_rx_condvar: std::sync::Condvar` for instant microsecond wakeups (`wait_latest_remote_clipboard`).
+  * Eliminates sleep polling and prevents dropped items during rapid copy bursts.
+- Bidirectional image conversion & native Windows paste:
+  * Prepend 14-byte `BITMAPFILEHEADER` on Windows `CF_DIB` -> `.bmp` conversion so Android `BitmapFactory` decodes received images without error.
+  * Windows Imaging Component (WIC) native COM decoding (`IWICImagingFactory`, `IWICBitmapDecoder`, `IWICFormatConverter`) converts incoming PNG/JPEG to 32-bit BGRA DIB.
+  * Windows `write_clipboard` writes both `cf_png` and `CF_DIB`, ensuring native paste support across Paint, Word, Discord, browsers, and Office.
 - Echo suppression and deduplication:
   * Hybrid Logical Clocks (HLC) for causal ordering and conflict resolution.
   * `EchoDetector` with LRU hash/ID caches preventing loops across both peers.

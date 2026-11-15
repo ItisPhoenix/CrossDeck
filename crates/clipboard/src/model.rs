@@ -174,6 +174,14 @@ pub fn compute_hash(payload: &ClipboardPayload) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+pub fn safe_truncate_chars(s: &str, max_chars: usize) -> String {
+    if let Some((idx, _)) = s.char_indices().nth(max_chars) {
+        format!("{}...", &s[..idx])
+    } else {
+        s.to_string()
+    }
+}
+
 pub fn make_preview(payload: &ClipboardPayload) -> (ClipboardKind, String, usize) {
     match payload {
         ClipboardPayload::Text(text) => {
@@ -185,11 +193,7 @@ pub fn make_preview(payload: &ClipboardPayload) -> (ClipboardKind, String, usize
                 );
             }
             let trimmed = text.trim();
-            let preview = if trimmed.len() > 120 {
-                format!("{}...", &trimmed[..120])
-            } else {
-                trimmed.to_string()
-            };
+            let preview = safe_truncate_chars(trimmed, 120);
             (ClipboardKind::Text, preview, text.len())
         }
         ClipboardPayload::Html { html, plain_text } => {
@@ -202,11 +206,7 @@ pub fn make_preview(payload: &ClipboardPayload) -> (ClipboardKind, String, usize
                 );
             }
             let preview = plain.trim();
-            let preview = if preview.len() > 120 {
-                format!("{}...", &preview[..120])
-            } else {
-                preview.to_string()
-            };
+            let preview = safe_truncate_chars(preview, 120);
             (ClipboardKind::Html, preview, html.len())
         }
         ClipboardPayload::Link(url) => {
@@ -304,5 +304,37 @@ mod tests {
         assert_eq!(kind, ClipboardKind::Link);
         assert_eq!(preview, "https://example.com/item");
         assert_eq!(size, 24);
+    }
+
+    #[test]
+    fn unicode_multilingual_emoji_and_boundary_safety() {
+        // 1. Multilingual text under 120 chars
+        let multilingual =
+            "こんにちは世界！ नमस्ते दुनिया! 你好世界! مرحبا بالعالم! Привет, мир! 🚀🦀🔥";
+        let payload = ClipboardPayload::Text(multilingual.into());
+        let (kind, preview, _) = make_preview(&payload);
+        assert_eq!(kind, ClipboardKind::Text);
+        assert_eq!(preview, multilingual);
+
+        // 2. Exact boundary emoji split safety:
+        // 119 ASCII chars + 4-byte emoji. Truncating at 120 chars must not panic on byte 120!
+        let base = "a".repeat(119);
+        let with_emoji = format!("{}🦀extra", base);
+        let payload2 = ClipboardPayload::Text(with_emoji.clone());
+        let (_, preview2, _) = make_preview(&payload2);
+        assert_eq!(preview2, format!("{}🦀...", base));
+
+        // 3. Very long multilingual text (100,000 characters)
+        let long_japanese = "こんにちは世界".repeat(15000);
+        let payload3 = ClipboardPayload::Text(long_japanese);
+        let (_, preview3, _) = make_preview(&payload3);
+        assert!(preview3.ends_with("..."));
+        assert_eq!(preview3.chars().count(), 123); // 120 chars + 3 dots
+
+        // 4. Emojis and complex multi-codepoint sequences
+        let emoji_storm = "👩‍👩‍👦‍👦".repeat(200);
+        let payload4 = ClipboardPayload::Text(emoji_storm);
+        let (_, preview4, _) = make_preview(&payload4);
+        assert!(preview4.ends_with("..."));
     }
 }

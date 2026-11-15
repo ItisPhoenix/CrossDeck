@@ -133,54 +133,38 @@ class ConnectionService : Service() {
         while (clipPolling) {
             try {
                 val app = application as CrossDeckApplication
-                var latest = app.clipboardPollLatest()
-                var batchCount = 0
-                while (latest != null && batchCount < 20) {
-                    batchCount++
-                    applyRemoteClipboard(latest)
-                    latest = app.clipboardPollLatest()
+                val item = app.clipboardWaitLatest(500)
+                if (item != null) {
+                    applyRemoteClipboardItem(item)
                 }
             } catch (_: Throwable) {}
-            try {
-                Thread.sleep(50)
-            } catch (_: InterruptedException) {
-                break
-            }
         }
     }
 
-    private fun applyRemoteClipboard(jsonStr: String) {
-        val root = org.json.JSONObject(jsonStr)
-        val payload = root.optJSONObject("payload") ?: return
-
-        if (payload.has("Image")) {
-            val img = payload.getJSONObject("Image")
-            val mimeType = img.optString("mime_type", "image/png")
-            val dataArr = img.optJSONArray("data")
-            if (dataArr != null && dataArr.length() > 0) {
-                val bytes = ByteArray(dataArr.length()) { i -> dataArr.getInt(i).toByte() }
-                val ext = if (mimeType.contains("png")) "png" else if (mimeType.contains("jpeg") || mimeType.contains("jpg")) "jpg" else "bmp"
-                val file = java.io.File(cacheDir, "remote_clip.$ext")
-                file.writeBytes(bytes)
-                android.util.Log.i("CrossDeckClip", "Applied remote image: size=${bytes.size} mime=$mimeType")
-                lastAppliedText = file.absolutePath
-                lastAppliedTime = System.currentTimeMillis()
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    runCatching {
-                        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-                        val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                        val clip = android.content.ClipData.newUri(contentResolver, "CrossDeck", uri)
-                        cb.setPrimaryClip(clip)
-                    }
+    private fun applyRemoteClipboardItem(item: uniffi.platform_android_bridge.BridgeClipboardItem) {
+        if (item.kind == "image" && item.imageData != null) {
+            val bytes = item.imageData!!
+            val mimeType = item.imageMime ?: "image/png"
+            val ext = if (mimeType.contains("png")) "png" else if (mimeType.contains("jpeg") || mimeType.contains("jpg")) "jpg" else "bmp"
+            val file = java.io.File(cacheDir, "remote_clip.$ext")
+            file.writeBytes(bytes)
+            android.util.Log.i("CrossDeckClip", "Applied remote image: size=${bytes.size} mime=$mimeType")
+            lastAppliedText = file.absolutePath
+            lastAppliedTime = System.currentTimeMillis()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                runCatching {
+                    val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                    val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                    val clip = android.content.ClipData.newUri(contentResolver, "CrossDeck", uri)
+                    cb.setPrimaryClip(clip)
                 }
             }
             return
         }
 
-        if (payload.has("Html")) {
-            val h = payload.getJSONObject("Html")
-            val html = h.optString("html")
-            val plain = h.optString("plain_text").takeIf { it.isNotBlank() } ?: html
+        if (item.kind == "html" && item.html != null) {
+            val html = item.html!!
+            val plain = item.plainText?.takeIf { it.isNotBlank() } ?: html
             android.util.Log.i("CrossDeckClip", "Applied remote html: length=${html.length}")
             lastAppliedText = plain
             lastAppliedTime = System.currentTimeMillis()
@@ -193,16 +177,7 @@ class ConnectionService : Service() {
             return
         }
 
-        val textToCopy: String? = when {
-            payload.has("Text") -> payload.getString("Text")
-            payload.has("Link") -> payload.getString("Link")
-            payload.has("type") -> when (payload.getString("type")) {
-                "text", "link" -> payload.optString("data", payload.optString("content"))
-                else -> null
-            }
-            else -> root.optString("preview").takeIf { it.isNotBlank() }
-        }
-
+        val textToCopy = item.text ?: item.link
         if (!textToCopy.isNullOrBlank()) {
             android.util.Log.i("CrossDeckClip", "Applied remote clip: length=${textToCopy.length}")
             lastAppliedText = textToCopy
@@ -229,10 +204,10 @@ class ConnectionService : Service() {
             }
             ACTION_SYNC_CLIPBOARD -> execute {
                 val app = application as CrossDeckApplication
-                val latest = app.clipboardPollLatest()
+                val latest = app.clipboardWaitLatest(500)
                 if (latest != null) {
                     runCatching {
-                        applyRemoteClipboard(latest)
+                        applyRemoteClipboardItem(latest)
                     }
                 }
             }

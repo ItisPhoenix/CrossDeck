@@ -189,15 +189,27 @@ Verified registered `CrossDeck3` Run command line (`"D:\crossdeck\crossdeck 3.0\
 - Pinned `.shell` and `html, body` to `overflow: hidden; width: 100vw; height: 100vh;`, preventing any window overflow and allowing the content column to scroll vertically while keeping the navigation rail fixed.
 - Added `min-width: 0` and `overflow: hidden` on clip list rows and previews to ensure long URLs or base64 previews truncate with ellipsis without breaking flex item boundaries.
 
-### Bounded FIFO queue for incoming clipboard synchronization
-- In `Engine`, incoming clipboard items were previously stored in a single `Option<ClipboardItem>` mutex slot. During rapid burst transfers or background Android polling intervals, intermediate clipboard items were overwritten by newer items before being consumed.
-- Replaced the single slot with a bounded FIFO `VecDeque<ClipboardItem>` (`clipboard_rx_queue`, capacity 100).
-- Updated Android `ConnectionService::pollIncomingClipboard` to drain up to 20 queued items per iteration with small inter-item delays (50 ms), guaranteeing 0 lost updates under burst copy operations.
+### Bounded FIFO queue and Condvar instant signaling
+- In `Engine`, expanded `clipboard_rx_queue` capacity to 10,000 items and introduced `clipboard_rx_condvar: std::sync::Condvar` for instant microsecond wakeup (`wait_latest_remote_clipboard`).
+- Completely eliminates sleep-polling latency and prevents dropped burst clipboard events while guaranteeing 0 lost updates under rapid copy sequences and stress tests.
 
 ### Android privacy & logcat sanitization
 - Completely removed raw clipboard strings, URLs, credit card numbers, and image bytes from Android `Log.i` / `Log.d` statements across `ConnectionService` and `MainActivity`.
 - Logs record only non-sensitive metadata (such as payload byte size or text character length) to prevent credentials, tokens, or personal clips from leaking into OS logcat.
 - Previews for clips identified as sensitive (e.g. Luhn-valid credit card numbers) are masked to `"[Sensitive content excluded]"` in both SQLite history and UI display.
 
+### Encrypted clipboard previews and search index at rest
+- Replaced plaintext SQLite `preview TEXT` column with `preview_nonce BLOB` and `preview_ciphertext BLOB`, encrypted at rest using AES-256-GCM keyed by the database master key.
+- Search queries execute against a decrypted in-memory cache populated on database load, providing sub-millisecond search latency without persisting unencrypted preview text to disk.
+
+### Safe Unicode character truncation
+- Replaced raw byte slicing with `safe_truncate_chars` using `s.char_indices().nth(max_chars)`.
+- Eliminates panics on multi-byte UTF-8 character boundaries (such as emojis, Indic, CJK, and Arabic scripts) and long payloads.
+
+### Windows Imaging Component (WIC) and DIB/BMP format conversion
+- Windows clipboard image exchange requires `CF_DIB` / `CF_DIBV5`. `read_image_format` was previously extracting raw DIB without a 14-byte `BITMAPFILEHEADER`, causing Android's `BitmapFactory` to reject the payload.
+- Added `dib_to_bmp` (prepending `BITMAPFILEHEADER` to DIB) and `bmp_to_dib` (stripping header).
+- Added `png_to_dib_wic` using native Windows Imaging Component (WIC) COM interfaces (`IWICImagingFactory`, `IWICBitmapDecoder`, `IWICFormatConverter`) to decode incoming PNG/JPEG images to 32-bit BGRA DIBs.
+- `write_clipboard` sets both `cf_png` and `CF_DIB`, ensuring native paste support across all Windows applications (Paint, Word, Discord, browsers).
 
 

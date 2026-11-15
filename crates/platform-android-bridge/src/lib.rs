@@ -20,6 +20,86 @@ impl From<String> for BridgeError {
     }
 }
 
+#[derive(uniffi::Record)]
+pub struct BridgeFileEntry {
+    pub name: String,
+    pub size: u64,
+    pub path: Option<String>,
+}
+
+#[derive(uniffi::Record)]
+pub struct BridgeClipboardItem {
+    pub id: String,
+    pub kind: String,
+    pub text: Option<String>,
+    pub html: Option<String>,
+    pub plain_text: Option<String>,
+    pub link: Option<String>,
+    pub image_data: Option<Vec<u8>>,
+    pub image_mime: Option<String>,
+    pub files: Option<Vec<BridgeFileEntry>>,
+}
+
+fn item_to_bridge(item: clipboard::ClipboardItem) -> BridgeClipboardItem {
+    let mut text = None;
+    let mut html = None;
+    let mut plain_text = None;
+    let mut link = None;
+    let mut image_data = None;
+    let mut image_mime = None;
+    let mut files = None;
+
+    let kind = match item.payload {
+        clipboard::ClipboardPayload::Text(t) => {
+            text = Some(t);
+            "text".to_string()
+        }
+        clipboard::ClipboardPayload::Html {
+            html: h,
+            plain_text: pt,
+        } => {
+            html = Some(h);
+            plain_text = pt;
+            "html".to_string()
+        }
+        clipboard::ClipboardPayload::Link(l) => {
+            link = Some(l);
+            "link".to_string()
+        }
+        clipboard::ClipboardPayload::Image {
+            mime_type, data, ..
+        } => {
+            image_mime = Some(mime_type);
+            image_data = Some(data);
+            "image".to_string()
+        }
+        clipboard::ClipboardPayload::Files { files: fs, .. } => {
+            files = Some(
+                fs.into_iter()
+                    .map(|f| BridgeFileEntry {
+                        name: f.name,
+                        size: f.size,
+                        path: f.path,
+                    })
+                    .collect(),
+            );
+            "files".to_string()
+        }
+    };
+
+    BridgeClipboardItem {
+        id: item.id,
+        kind,
+        text,
+        html,
+        plain_text,
+        link,
+        image_data,
+        image_mime,
+        files,
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct Client {
     engine: Arc<session::Engine>,
@@ -149,6 +229,10 @@ impl Client {
     pub fn clipboard_poll_latest(&self) -> Option<String> {
         let item = self.engine.poll_latest_remote_clipboard()?;
         serde_json::to_string(&item).ok()
+    }
+    pub fn clipboard_wait_latest(&self, timeout_ms: u32) -> Option<BridgeClipboardItem> {
+        let item = self.engine.wait_latest_remote_clipboard(timeout_ms)?;
+        Some(item_to_bridge(item))
     }
 }
 

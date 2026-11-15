@@ -16,8 +16,8 @@
         "title": "CrossDeck 3.0",
         "width": 1100,
         "height": 850,
-        "minWidth": 740,
-        "minHeight": 700,
+        "minWidth": 640,
+        "minHeight": 580,
         "transparent": true,
         "visible": false
       }
