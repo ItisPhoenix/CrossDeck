@@ -107,10 +107,10 @@ on a private home LAN; do not expose the host ports to a shared, guest, VPN, or 
 
 | | |
 |---|---|
-| 🖥️ **Windows Host** | [**Download CrossDeckSetup.exe**](https://github.com/ItisPhoenix/CrossDeck/raw/main/windows-host/Setup/CrossDeckSetup.exe) |
-| 📱 **Android Client** | [**Download CrossDeck Client.apk**](https://github.com/ItisPhoenix/CrossDeck/raw/main/android-client/Release/CrossDeck%20Client.apk) |
+| 🖥️ **Windows Host** | [**Download CrossDeckSetup.exe**](https://github.com/ItisPhoenix/CrossDeck/releases/latest/download/CrossDeckSetup.exe) |
+| 📱 **Android Client** | [**Download CrossDeck.Client.apk**](https://github.com/ItisPhoenix/CrossDeck/releases/latest/download/CrossDeck.Client.apk) |
 
-Both links download the file directly — no extra clicks. First-launch warnings are expected and covered in the [FAQ](#faq).
+Both links download the newest release directly. Every release on the [Releases page](https://github.com/ItisPhoenix/CrossDeck/releases) lists a SHA-256 checksum for each file. First-launch warnings are expected and covered in the [FAQ](#faq).
 
 ---
 
@@ -165,7 +165,7 @@ Camera is used only by the QR scanner during pairing — never afterward. Local 
 Almost always the router. Both devices need to be on the **same WiFi**, with **AP Isolation / Client Isolation disabled** — that setting silently blocks device-to-device discovery on a lot of routers. Corporate and public WiFi typically block the mDNS/multicast traffic discovery relies on, so test on a home network first, or pair manually with the PC's IP.
 
 **Can two phones control one PC, or one phone control two PCs?**
-Not yet
+Not yet. Today one phone pairs with one PC at a time. Pairing a new phone, or using **Revoke Device** in the tray menu, replaces the current pairing.
 
 ---
 

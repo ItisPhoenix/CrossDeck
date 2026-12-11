@@ -29,3 +29,7 @@ PROJECT_HANDOVER.md
 RELEASE_NOTES.md
 .superpowers/
 .claude/
+
+# Release builds (published on GitHub Releases, not in git)
+windows-host/Setup/
+android-client/Release/
