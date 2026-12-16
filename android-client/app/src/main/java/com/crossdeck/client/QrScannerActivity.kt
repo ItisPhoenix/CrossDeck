@@ -200,6 +200,10 @@ class QrScannerActivity : ComponentActivity() {
         if (qr.optInt("v", 0) == 2) {
             val intent = Intent().apply {
                 putExtra("ip", qr.optString("ip"))
+                val tailscaleIp = qr.optString("tailscaleIp", "")
+                if (tailscaleIp.isNotBlank()) {
+                    putExtra("tailscaleIp", tailscaleIp)
+                }
                 putExtra("port", qr.optString("port"))
                 putExtra("pin", qr.optString("pin"))
                 putExtra("fingerprint", qr.optString("fingerprint"))

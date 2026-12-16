@@ -57,6 +57,28 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.alpha
 import com.crossdeck.client.connection.PairingSecurity
 import com.crossdeck.client.ui.theme.SignalCyan
+import java.net.Inet4Address
+import java.net.NetworkInterface
+
+private fun isTailscaleIpv4(address: String): Boolean {
+    val parts = address.trim().split('.')
+    if (parts.size != 4) return false
+    val first = parts[0].toIntOrNull() ?: return false
+    val second = parts[1].toIntOrNull() ?: return false
+    return first == 100 && (second in 64..127)
+}
+
+private fun detectLocalTailscaleIp(): String? {
+    return runCatching {
+        NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            .asSequence()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList().asSequence() }
+            .filterIsInstance<Inet4Address>()
+            .mapNotNull { it.hostAddress }
+            .firstOrNull { isTailscaleIpv4(it) }
+    }.getOrNull()
+}
 
 @Composable
 fun PairingScreen(
@@ -77,6 +99,10 @@ fun PairingScreen(
     var showAdvancedIdentity by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var scanStatus by remember { mutableStateOf<String?>(null) }
+    var tailscaleMode by remember { mutableStateOf(isTailscaleIpv4(defaultIp)) }
+    var localTailscaleIp by remember { mutableStateOf<String?>(null) }
+    var lanIpDraft by remember { mutableStateOf(if (isTailscaleIpv4(defaultIp)) "" else defaultIp) }
+    var tailscaleIpDraft by remember { mutableStateOf(if (isTailscaleIpv4(defaultIp)) defaultIp else "") }
 
     val context = LocalContext.current
     val view = LocalView.current
@@ -92,12 +118,19 @@ fun PairingScreen(
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             val data = result.data
             val scannedIp = data?.getStringExtra("ip")
+            val scannedTailscaleIp = data?.getStringExtra("tailscaleIp")?.takeIf { it.isNotBlank() }
             val scannedPort = data?.getStringExtra("port")
             val scannedPin = data?.getStringExtra("pin")
             val scannedFingerprint = data?.getStringExtra("fingerprint")
 
-            if (scannedIp != null && scannedPort != null && scannedPin != null && scannedFingerprint != null) {
-                ip = scannedIp
+            val targetIp = if (tailscaleMode && scannedTailscaleIp != null) scannedTailscaleIp else scannedIp
+            if (targetIp != null && scannedPort != null && scannedPin != null && scannedFingerprint != null) {
+                ip = targetIp
+                if (isTailscaleIpv4(targetIp)) {
+                    tailscaleIpDraft = targetIp
+                } else {
+                    lanIpDraft = targetIp
+                }
                 port = scannedPort
                 pin = scannedPin
                 fingerprint = scannedFingerprint
@@ -106,7 +139,7 @@ fun PairingScreen(
                 val portInt = scannedPort.toIntOrNull()
                 if (portInt != null) {
                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    onConnect(scannedIp.trim(), portInt, scannedPin.trim(), scannedFingerprint.trim())
+                    onConnect(targetIp.trim(), portInt, scannedPin.trim(), scannedFingerprint.trim())
                 }
             }
         }
@@ -114,10 +147,12 @@ fun PairingScreen(
 
     fun triggerScan() {
         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        tailscaleMode = false
         scanning = true
         scanStatus = null
         onScan { discoveredIp, discoveredPort, hostName, discoveredFingerprint ->
             ip = discoveredIp
+            lanIpDraft = discoveredIp
             port = discoveredPort.toString()
             fingerprint = discoveredFingerprint
             fingerprintVerified = false
@@ -126,8 +161,29 @@ fun PairingScreen(
         }
     }
 
-    // Auto-scan on first composition
+    fun toggleTailscaleMode() {
+        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+        val enabling = !tailscaleMode
+        tailscaleMode = enabling
+        scanning = false
+        if (enabling) {
+            if (!isTailscaleIpv4(ip)) lanIpDraft = ip
+            ip = tailscaleIpDraft
+            localTailscaleIp = detectLocalTailscaleIp()
+            scanStatus = null
+        } else {
+            if (isTailscaleIpv4(ip)) tailscaleIpDraft = ip
+            ip = lanIpDraft
+            scanStatus = null
+        }
+    }
+
+    // Auto-scan on first composition (skip when already in Tailscale mode)
     LaunchedEffect(Unit) {
+        if (tailscaleMode) {
+            localTailscaleIp = detectLocalTailscaleIp()
+            return@LaunchedEffect
+        }
         triggerScan()
         kotlinx.coroutines.delay(2000)
         if (scanning) {
@@ -195,7 +251,7 @@ fun PairingScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 20.dp)
+                    .padding(bottom = 10.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     if (scanning) {
@@ -247,14 +303,56 @@ fun PairingScreen(
                 }
             }
 
+            OutlinedButton(
+                onClick = { toggleTailscaleMode() },
+                enabled = !connecting,
+                border = BorderStroke(1.dp, if (tailscaleMode) accentColor else accentColor.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(8.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = if (tailscaleMode) accentColor.copy(alpha = 0.14f) else Color.Transparent,
+                    contentColor = if (tailscaleMode) accentColor else MaterialTheme.colorScheme.onSurface
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = if (tailscaleMode) 12.dp else 20.dp)
+            ) {
+                Text(
+                    if (tailscaleMode) "✓ Connecting via Tailscale" else "Connect via Tailscale",
+                    color = if (tailscaleMode) accentColor else MaterialTheme.colorScheme.onSurface
+                )
+            }
+
+            if (tailscaleMode) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp)
+                        .background(accentColor.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                        .border(1.dp, accentColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = if (localTailscaleIp != null) {
+                            "Tailscale active ($localTailscaleIp). Enter your PC's Tailscale IP (100.x.y.z) or scan the PC QR code."
+                        } else {
+                            "Tailscale VPN not detected on this phone. Turn on Tailscale, then enter your PC's 100.x.y.z IP or scan QR."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
             OutlinedTextField(
                 value = ip,
                 onValueChange = {
                     ip = it
+                    if (tailscaleMode) tailscaleIpDraft = it else lanIpDraft = it
                     fingerprint = ""
                     fingerprintVerified = false
                 },
-                label = { Text("PC IP Address") },
+                label = { Text(if (tailscaleMode) "PC Tailscale IP Address" else "PC IP Address") },
+                placeholder = if (tailscaleMode) ({ Text("100.x.y.z") }) else null,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = MaterialTheme.colorScheme.onSurface,
                     unfocusedTextColor = MaterialTheme.colorScheme.onSurface,

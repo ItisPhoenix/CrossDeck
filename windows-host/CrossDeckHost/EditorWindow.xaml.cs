@@ -1379,12 +1379,15 @@ public partial class EditorWindow : Window
         if (showPairing)
         {
             PairingAddressText.Text = $"{_server!.LocalIpAddress}:{_server.Port}";
+            bool hasTailscale = !string.IsNullOrEmpty(_server.TailscaleIpAddress);
+            PairingTailscaleRow.Visibility = hasTailscale ? Visibility.Visible : Visibility.Collapsed;
+            PairingTailscaleText.Text = hasTailscale ? $"{_server.TailscaleIpAddress}:{_server.Port}" : "";
             PairingFingerprintText.Text = _server.SecurityCode;
             PairingFingerprintText.ToolTip = _server.CertificateFingerprint;
             var currentPin = _pairing!.CurrentPin;
             PairingPinText.Text = string.IsNullOrEmpty(currentPin) ? "Use New PIN" : currentPin;
             if (!string.IsNullOrEmpty(currentPin))
-                GeneratePairingQr(_server.LocalIpAddress, _server.Port, currentPin, _server.CertificateFingerprint);
+                GeneratePairingQr(_server.LocalIpAddress, _server.TailscaleIpAddress, _server.Port, currentPin, _server.CertificateFingerprint);
             else
             {
                 QrImage.Source = null;
@@ -1409,9 +1412,11 @@ public partial class EditorWindow : Window
 
     private string? _lastQrContent;
 
-    private void GeneratePairingQr(string ip, int port, string pin, string fingerprint)
+    private void GeneratePairingQr(string ip, string? tailscaleIp, int port, string pin, string fingerprint)
     {
-        string content = JsonSerializer.Serialize(new { v = 2, ip, port, pin, fingerprint, tls = true });
+        string content = string.IsNullOrEmpty(tailscaleIp)
+            ? JsonSerializer.Serialize(new { v = 2, ip, port, pin, fingerprint, tls = true })
+            : JsonSerializer.Serialize(new { v = 2, ip, tailscaleIp, port, pin, fingerprint, tls = true });
         if (content == _lastQrContent) return;
         try
         {
@@ -1467,7 +1472,7 @@ public partial class EditorWindow : Window
     // Footer links clicks
     private void AboutLink_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
-        System.Windows.MessageBox.Show("CrossDeck Host v2.1.2\nMade by ItisPhoenix — github.com/ItisPhoenix\nMIT License", "About CrossDeck", MessageBoxButton.OK, MessageBoxImage.Information);
+        System.Windows.MessageBox.Show("CrossDeck Host v2.2.0\nMade by ItisPhoenix — github.com/ItisPhoenix\nMIT License", "About CrossDeck", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     private void HelpLink_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
@@ -1567,6 +1572,18 @@ public partial class EditorWindow : Window
             addrRow.Children.Add(addrValue);
             stack.Children.Add(addrRow);
 
+            if (!string.IsNullOrEmpty(_server.TailscaleIpAddress))
+            {
+                var tsRow = new Grid { Margin = new Thickness(0, 0, 0, 4) };
+                tsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                tsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                tsRow.Children.Add(new TextBlock { Text = "TAILSCALE", Foreground = ThemeManager.Brush("Brush.Mist"), FontSize = 11, FontWeight = FontWeights.Bold });
+                var tsValue = new TextBlock { Text = $"{_server.TailscaleIpAddress}:{_server.Port}", Foreground = ThemeManager.Brush("Brush.Accent"), FontSize = 12, HorizontalAlignment = System.Windows.HorizontalAlignment.Right };
+                Grid.SetColumn(tsValue, 1);
+                tsRow.Children.Add(tsValue);
+                stack.Children.Add(tsRow);
+            }
+
             var pinRow = new Grid { Margin = new Thickness(0, 0, 0, 4) };
             pinRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             pinRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1616,7 +1633,7 @@ public partial class EditorWindow : Window
         ((TextBlock)aboutRow.Children[0]).MouseLeftButtonDown += AboutLink_Click;
         aboutRow.Children.Add(new TextBlock
         {
-            Text = "v2.1.2", Foreground = ThemeManager.Brush("Brush.Mist"), FontSize = 11,
+            Text = "v2.2.0", Foreground = ThemeManager.Brush("Brush.Mist"), FontSize = 11,
             HorizontalAlignment = System.Windows.HorizontalAlignment.Right
         });
         stack.Children.Add(aboutRow);

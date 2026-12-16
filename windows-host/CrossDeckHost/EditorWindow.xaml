@@ -108,6 +108,15 @@
                                     <TextBlock x:Name="PairingAddressText" Grid.Column="1" Foreground="{DynamicResource Brush.Accent}" FontSize="12"
                                                FontFamily="Cascadia Mono, Consolas" HorizontalAlignment="Right"/>
                                 </Grid>
+                                <Grid x:Name="PairingTailscaleRow" Margin="0,4,0,0" Visibility="Collapsed">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="TAILSCALE" Foreground="{StaticResource Brush.Mist}" FontSize="{StaticResource FontSize.Caption}" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="PairingTailscaleText" Grid.Column="1" Foreground="{DynamicResource Brush.Accent}" FontSize="12"
+                                               FontFamily="Cascadia Mono, Consolas" HorizontalAlignment="Right"/>
+                                </Grid>
                                 <Grid Margin="0,4,0,0">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>

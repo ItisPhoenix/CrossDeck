@@ -240,8 +240,11 @@ public class ActionExecutor
 
         // explorer.exe is always running as the shell — TryFocusExistingWindow would match its
         // desktop ("Program Manager") window and silently no-op instead of opening a new window.
-        bool isExplorer = string.Equals(Path.GetFileNameWithoutExtension(exe), "explorer", StringComparison.OrdinalIgnoreCase);
-        if (!isExplorer && TryFocusExistingWindow(exe))
+        string focusTarget = exe.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase) && File.Exists(exe)
+            ? (ResolveShortcutTarget(exe) ?? exe)
+            : exe;
+        bool isExplorer = string.Equals(Path.GetFileNameWithoutExtension(focusTarget), "explorer", StringComparison.OrdinalIgnoreCase);
+        if (!isExplorer && TryFocusExistingWindow(focusTarget))
             return (true, null);
 
         var proc = Process.Start(new ProcessStartInfo(exe, args) { UseShellExecute = true });
@@ -453,10 +456,35 @@ public class ActionExecutor
         return foundWindow;
     }
 
+    private static string? ResolveShortcutTarget(string lnkPath)
+    {
+        try
+        {
+            var shellType = Type.GetTypeFromProgID("WScript.Shell");
+            if (shellType == null) return null;
+            dynamic shell = Activator.CreateInstance(shellType)!;
+            dynamic shortcut = shell.CreateShortcut(lnkPath);
+            string? target = shortcut.TargetPath as string;
+            return string.IsNullOrWhiteSpace(target) ? null : target;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     // AttachThreadInput alone doesn't always beat Windows' "recent real input" gate on
-    // SetForegroundWindow (taskbar icon just blinks) — a synthetic Alt tap satisfies it too.
+    // SetForegroundWindow (taskbar icon just blinks) — combine AllowSetForegroundWindow,
+    // a synthetic Alt tap, BringWindowToTop, SetForegroundWindow, and SwitchToThisWindow fallback.
     private static void ForceForegroundWindow(IntPtr hWnd)
     {
+        if (hWnd == IntPtr.Zero) return;
+        if (IsIconic(hWnd))
+            ShowWindow(hWnd, SW_RESTORE);
+
+        if (GetForegroundWindow() == hWnd)
+            return;
+
         uint currentThreadId = GetCurrentThreadId();
         IntPtr foregroundWindow = GetForegroundWindow();
         uint foregroundThreadId = GetWindowThreadProcessId(foregroundWindow, out _);
@@ -464,6 +492,7 @@ public class ActionExecutor
         bool attached = false;
         try
         {
+            AllowSetForegroundWindow(-1);
             if (foregroundThreadId != 0 && foregroundThreadId != currentThreadId)
             {
                 attached = AttachThreadInput(currentThreadId, foregroundThreadId, true);
@@ -475,7 +504,12 @@ public class ActionExecutor
                 SendInput((uint)altTap.Length, altTap, Marshal.SizeOf(typeof(INPUT)));
             }
 
+            BringWindowToTop(hWnd);
             SetForegroundWindow(hWnd);
+            if (GetForegroundWindow() != hWnd)
+            {
+                SwitchToThisWindow(hWnd, true);
+            }
         }
         finally
         {
@@ -767,6 +801,15 @@ public class ActionExecutor
 
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int dwProcessId);
 
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);

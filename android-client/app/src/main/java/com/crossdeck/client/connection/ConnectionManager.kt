@@ -147,6 +147,8 @@ class ConnectionManager(context: Context) {
         }
     }
 
+    private var currentAttemptIp: String? = null
+
     fun connectWithPin(ip: String, port: Int, pin: String, fingerprint: String) {
         val normalizedIp = PairingSecurity.normalizeIpv4(ip)
         val normalizedFingerprint = PairingSecurity.normalizeFingerprint(fingerprint)
@@ -162,13 +164,15 @@ class ConnectionManager(context: Context) {
         reconnectAttempts = 0
         reconnectExhausted = false
         _lastError.value = null
+        currentAttemptIp = normalizedIp
         savePairing(normalizedIp, port, normalizedFingerprint)
         openSocket(normalizedIp, port, normalizedFingerprint) { ws -> sendAuth(ws, pin = pin) }
     }
 
     /** Returns false if there's no saved pairing to reconnect to. Existing connected sessions are kept. */
     fun reconnectWithSavedToken(): Boolean {
-        val ip = pairingStore.getString(KEY_IP) ?: return false
+        val candidates = getSavedCandidateIps()
+        val ip = candidates.firstOrNull() ?: return false
         val port = pairingStore.getString(KEY_PORT)?.toIntOrNull() ?: return false
         val token = pairingStore.getString(KEY_TOKEN) ?: return false
         val fingerprint = pairingStore.getString(KEY_FINGERPRINT) ?: return false
@@ -180,6 +184,7 @@ class ConnectionManager(context: Context) {
         _lastError.value = null
         startReconnectDeadline()
         cancelReconnect()
+        currentAttemptIp = ip
         openSocket(ip, port, fingerprint) { ws -> sendAuth(ws, token = token) }
         return true
     }
@@ -276,7 +281,8 @@ class ConnectionManager(context: Context) {
             return
         }
         if (reconnectExhausted) return
-        val ip = pairingStore.getString(KEY_IP) ?: return
+        val candidates = getSavedCandidateIps()
+        if (candidates.isEmpty()) return
         val port = pairingStore.getString(KEY_PORT)?.toIntOrNull() ?: return
         val token = pairingStore.getString(KEY_TOKEN) ?: return
         val fingerprint = pairingStore.getString(KEY_FINGERPRINT) ?: return
@@ -284,14 +290,16 @@ class ConnectionManager(context: Context) {
 
         _connectionState.value = ConnectionState.Connecting
         reconnectJob = CoroutineScope(Dispatchers.IO).launch {
-            var delayMs = 1000L
+            var delayMs = if (candidates.size > 1) 400L else 1000L
             val maxDelayMs = 3_000L
             while (_hasSavedPairing.value && _connectionState.value != ConnectionState.Connected &&
                 reconnectAttempts < maxReconnectAttempts) {
                 kotlinx.coroutines.delay(delayMs)
                 if (!_hasSavedPairing.value || _connectionState.value == ConnectionState.Connected) break
+                val candidateIp = candidates[reconnectAttempts % candidates.size]
                 reconnectAttempts++
-                openSocket(ip, port, fingerprint) { ws -> sendAuth(ws, token = token) }
+                currentAttemptIp = candidateIp
+                openSocket(candidateIp, port, fingerprint) { ws -> sendAuth(ws, token = token) }
                 kotlinx.coroutines.delay(2000) // give the attempt a moment to resolve
                 if (_connectionState.value == ConnectionState.Connected) break
                 delayMs = (delayMs * 2).coerceAtMost(maxDelayMs)
@@ -490,6 +498,11 @@ class ConnectionManager(context: Context) {
                         return
                     }
                     saveToken(issuedToken)
+                    updatePairedEndpoints(
+                        activeIp = currentAttemptIp,
+                        lanIp = obj["lanIp"]?.jsonPrimitive?.contentOrNull,
+                        tailscaleIp = obj["tailscaleIp"]?.jsonPrimitive?.contentOrNull
+                    )
                     // The PIN is only a first-pairing credential. Future connections use the token.
                     cancelReconnectDeadline()
                     reconnectAttempts = 0
@@ -829,9 +842,37 @@ class ConnectionManager(context: Context) {
     }
 
     private fun savePairing(ip: String, port: Int, fingerprint: String) {
+        val previousPrimary = pairingStore.getString(KEY_IP)
+        if (!previousPrimary.isNullOrBlank() && previousPrimary != ip) {
+            pairingStore.putString(KEY_ALT_IP, previousPrimary)
+        }
         pairingStore.putString(KEY_IP, ip)
         pairingStore.putString(KEY_PORT, port.toString())
         pairingStore.putString(KEY_FINGERPRINT, fingerprint)
+    }
+
+    private fun updatePairedEndpoints(activeIp: String?, lanIp: String?, tailscaleIp: String?) {
+        val primary = activeIp?.let(PairingSecurity::normalizeIpv4)
+            ?: pairingStore.getString(KEY_IP)
+            ?: return
+        val normalizedLan = lanIp?.let(PairingSecurity::normalizeIpv4)
+        val normalizedTs = tailscaleIp?.let(PairingSecurity::normalizeIpv4)
+        val alt = listOfNotNull(normalizedTs, normalizedLan)
+            .firstOrNull { it != primary && it != "127.0.0.1" }
+
+        pairingStore.putString(KEY_IP, primary)
+        if (alt != null) {
+            pairingStore.putString(KEY_ALT_IP, alt)
+        }
+    }
+
+    private fun getSavedCandidateIps(): List<String> {
+        val primary = pairingStore.getString(KEY_IP)
+        val alt = pairingStore.getString(KEY_ALT_IP)
+        return listOfNotNull(primary, alt)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
     }
 
     private fun saveToken(token: String) {
@@ -855,6 +896,7 @@ class ConnectionManager(context: Context) {
 
     companion object {
         private const val KEY_IP = "ip"
+        private const val KEY_ALT_IP = "alt_ip"
         private const val KEY_PORT = "port"
         private const val KEY_TOKEN = "token"
         private const val KEY_FINGERPRINT = "fingerprint"

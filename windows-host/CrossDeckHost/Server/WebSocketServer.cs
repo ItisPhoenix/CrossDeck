@@ -49,10 +49,13 @@ public class WebSocketServer
 
     private TcpListener? _listener;
     private TcpListener? _assetListener;
+    private TcpListener? _tailscaleListener;
+    private TcpListener? _tailscaleAssetListener;
     private CancellationTokenSource? _cts;
 
     public int Port => _port;
     public string LocalIpAddress { get; private set; } = "unknown";
+    public string? TailscaleIpAddress { get; private set; }
     public event Action? ClientAuthenticated;
     public event Action? ClientDisconnected;
     public string? ConnectedDeviceName { get; private set; }
@@ -88,6 +91,7 @@ public class WebSocketServer
         SecurityCode = hostIdentity.SecurityCode;
         _liveState.StateChanged += (buttonId, active, level, dialSlot) => Task.Run(() => BroadcastButtonStateAsync(buttonId, active, level, dialSlot));
         LocalIpAddress = _lanBinding.Address.ToString();
+        TailscaleIpAddress = _lanBinding.TailscaleAddress?.ToString();
 
         // Broadcast profile changes to all connected clients.
         // IMPORTANT: Use a single fused broadcast (profile_list + profile_sync together)
@@ -98,18 +102,32 @@ public class WebSocketServer
     public void Start()
     {
         _cts = new CancellationTokenSource();
-        _listener = new TcpListener(_lanBinding.Address, _port);
-        _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-        _listener.Start();
-        _ = AcceptLoopAsync(_cts.Token);
+        _listener = StartTcpListener(_lanBinding.Address, _port);
+        _ = AcceptLoopAsync(_listener, _cts.Token);
 
         // Asset (icon) server on the next port up. Same manual-TCP approach as the
         // WebSocket listener above — see class doc comment for why HttpListener is
         // avoided project-wide (admin/urlacl requirement).
-        _assetListener = new TcpListener(_lanBinding.Address, _port + 1);
-        _assetListener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-        _assetListener.Start();
-        _ = AssetAcceptLoopAsync(_cts.Token);
+        _assetListener = StartTcpListener(_lanBinding.Address, _port + 1);
+        _ = AssetAcceptLoopAsync(_assetListener, _cts.Token);
+
+        if (_lanBinding.TailscaleAddress is { } tailscaleAddress &&
+            !tailscaleAddress.Equals(_lanBinding.Address))
+        {
+            _tailscaleListener = StartTcpListener(tailscaleAddress, _port);
+            _ = AcceptLoopAsync(_tailscaleListener, _cts.Token);
+
+            _tailscaleAssetListener = StartTcpListener(tailscaleAddress, _port + 1);
+            _ = AssetAcceptLoopAsync(_tailscaleAssetListener, _cts.Token);
+        }
+    }
+
+    private static TcpListener StartTcpListener(IPAddress address, int port)
+    {
+        var listener = new TcpListener(address, port);
+        listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+        listener.Start();
+        return listener;
     }
 
     public void Stop()
@@ -117,16 +135,18 @@ public class WebSocketServer
         _cts?.Cancel();
         _listener?.Stop();
         _assetListener?.Stop();
+        _tailscaleListener?.Stop();
+        _tailscaleAssetListener?.Stop();
     }
 
-    private async Task AcceptLoopAsync(CancellationToken ct)
+    private async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             TcpClient client;
             try
             {
-                client = await _listener!.AcceptTcpClientAsync(ct);
+                client = await listener.AcceptTcpClientAsync(ct);
             }
             catch (OperationCanceledException)
             {
@@ -424,7 +444,7 @@ public class WebSocketServer
             if (_pairing.ValidateToken(token))
             {
                 ConnectedDeviceName = deviceName ?? "Android Device";
-                response = new { type = "auth_ok", token, hostName = Environment.MachineName, fingerprint = CertificateFingerprint };
+                response = new { type = "auth_ok", token, hostName = Environment.MachineName, fingerprint = CertificateFingerprint, lanIp = LocalIpAddress, tailscaleIp = TailscaleIpAddress };
                 return token;
             }
             response = new { type = "auth_failed", reason = "invalid_token" };
@@ -437,7 +457,7 @@ public class WebSocketServer
             if (_pairing.TryIssueTokenForPin(pin, remoteAddress, out var newToken))
             {
                 ConnectedDeviceName = deviceName ?? "Android Device";
-                response = new { type = "auth_ok", token = newToken, hostName = Environment.MachineName, fingerprint = CertificateFingerprint };
+                response = new { type = "auth_ok", token = newToken, hostName = Environment.MachineName, fingerprint = CertificateFingerprint, lanIp = LocalIpAddress, tailscaleIp = TailscaleIpAddress };
                 return newToken;
             }
             response = new { type = "auth_failed", reason = "invalid_pin" };
@@ -1054,14 +1074,14 @@ public class WebSocketServer
 
     // ---- Asset (icon) server: same manual-TCP-parsed-HTTP approach as the WS handshake ----
 
-    private async Task AssetAcceptLoopAsync(CancellationToken ct)
+    private async Task AssetAcceptLoopAsync(TcpListener assetListener, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
             TcpClient client;
             try
             {
-                client = await _assetListener!.AcceptTcpClientAsync(ct);
+                client = await assetListener.AcceptTcpClientAsync(ct);
             }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
